@@ -76,33 +76,45 @@ export function usePanelIdentity() {
 }
 
 export function usePanelList<T extends { id: string }>(operation: string, { project_id, task_id }: Scope, {
-  revision, targetId,
-}: { revision?: number; targetId?: string } = {}) {
+  revision, targetId, retainDepth = false,
+}: { revision?: number | boolean; targetId?: string; retainDepth?: boolean } = {}) {
   const [page, setPage] = useState<Page<T>>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const generation = useRef(0);
   const pending = useRef(false);
+  const loaded = useRef<Page<T> | undefined>(undefined);
+  const publishedId = useRef<string | undefined>(undefined);
 
   async function load(cursor?: string) {
     const request = ++generation.current;
+    const published = publishedId.current;
+    const remainingTargets = new Set([targetId, published].filter(id => id !== undefined));
+    const previous = loaded.current?.items ?? [];
+    const items = cursor ? [...previous] : [];
+    const minimum = retainDepth ? previous.length : 0;
+    const known = new Set(items.map(item => item.id));
+    for (const id of known) remainingTargets.delete(id);
     pending.current = true;
     setBusy(true);
     setError("");
     try {
-      let next = cursor;
+      let next = cursor ?? null;
       do {
-        const current = next;
-        const result = await api<Page<T>>(operation, { project_id, task_id, ...(current ? { cursor: current } : {}) });
+        const result: Page<T> = await api<Page<T>>(operation, { project_id, task_id, ...(next ? { cursor: next } : {}) });
         if (request !== generation.current) return;
-        setPage(previous => {
-          if (!current || !previous) return result;
-          const known = new Set(previous.items.map(item => item.id));
-          return { ...result, items: [...previous.items, ...result.items.filter(item => !known.has(item.id))] };
-        });
-        next = !cursor && targetId && !result.items.some(item => item.id === targetId)
-          ? result.next_cursor ?? undefined : undefined;
-      } while (next);
+        for (const item of result.items) {
+          remainingTargets.delete(item.id);
+          if (known.has(item.id)) continue;
+          known.add(item.id);
+          items.push(item);
+        }
+        next = result.next_cursor;
+      } while (next && (remainingTargets.size > 0 || items.length < minimum));
+      // Commit the refreshed history only once the required pages have loaded.
+      if (published && known.has(published)) publishedId.current = undefined;
+      loaded.current = { items, next_cursor: next };
+      setPage(loaded.current);
     } catch (error) {
       if (request === generation.current) setError(errorText(error));
     } finally {
@@ -112,6 +124,12 @@ export function usePanelList<T extends { id: string }>(operation: string, { proj
       }
     }
   }
+
+  useEffect(() => {
+    loaded.current = undefined;
+    publishedId.current = undefined;
+    setPage(undefined);
+  }, [operation, project_id, task_id]);
 
   useEffect(() => {
     void load();
@@ -125,16 +143,12 @@ export function usePanelList<T extends { id: string }>(operation: string, { proj
     error,
     refresh: () => load(),
     more: () => {
-      if (!pending.current && page?.next_cursor) void load(page.next_cursor);
+      const cursor = loaded.current?.next_cursor;
+      if (!pending.current && cursor) void load(cursor);
     },
-    record(item: T) {
-      setPage(previous => {
-        if (!previous) return previous;
-        if (previous.items.some(entry => entry.id === item.id)) {
-          return { ...previous, items: previous.items.map(entry => entry.id === item.id ? item : entry) };
-        }
-        return previous.next_cursor ? previous : { ...previous, items: [...previous.items, item] };
-      });
+    reconcilePost(id: string) {
+      publishedId.current = id;
+      void load();
     },
   };
 }
@@ -375,7 +389,7 @@ function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, onPendin
 }) {
   const target = useChangeTarget();
   const targetId = target?.kind === "admin_comment" || target?.kind === "agent_comment" ? target.source_id : undefined;
-  const page = usePanelList<Comment>("comments_list", scope, { targetId });
+  const page = usePanelList<Comment>("comments_list", scope, { targetId, retainDepth: true });
   const targetEntry = usePanelTarget(targetId, page.items);
   const action = usePanelAction(onPendingChange);
   const request = useRequestId();
@@ -393,9 +407,9 @@ function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, onPendin
     const file_ids: string[] = [];
     for (const draft of pending.drafts) file_ids.push((await uploadDraft(scope.project_id, draft)).id);
     const input = { ...scope, body: body.trim() ? body : "", file_ids };
+    let added: Comment;
     try {
-      const added = await api<Comment>("comment_add", { ...input, request_id: request.for(input) });
-      page.record(added);
+      added = await api<Comment>("comment_add", { ...input, request_id: request.for(input) });
     } catch (error) {
       if (errorCode(error) === "not_found" || errorCode(error) === "gone") {
         for (const draft of pending.drafts) {
@@ -410,7 +424,7 @@ function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, onPendin
     pending.clear();
     setShowAttachments(false);
     setPublished(true);
-    if (page.cursor === undefined) void page.refresh();
+    page.reconcilePost(added.id);
     onRefresh();
   }
 
@@ -506,11 +520,18 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, 
 }) {
   const target = useChangeTarget();
   const targetId = target?.kind === "reminder_due" ? target.source_id : undefined;
-  const page = usePanelList<Reminder>("reminders_list", scope, { targetId });
+  const closed = readOnly || task.status === "done";
+  const page = usePanelList<Reminder>("reminders_list", scope, { targetId, revision: closed });
   const targetEntry = usePanelTarget(targetId, page.items);
   const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [form, setForm] = useState<{ existing?: Reminder; recipient: string; text: string; date?: string }>();
+  useEffect(() => {
+    if (closed) {
+      request.clear();
+      setForm(undefined);
+    }
+  }, [closed]);
   const originalDate = toLocal(form?.existing?.due_at ?? null);
   const date = form?.date ?? originalDate;
   usePanelDraft(onDraftChange, "reminders", !!form && (
@@ -519,7 +540,7 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, 
   ));
   const actor = identity.identity;
   const admin = actor?.role === "admin";
-  const canSet = !readOnly && task.status !== "done" && !!actor && (admin || task.assignee_id === actor.id);
+  const canSet = !closed && !!actor && (admin || task.assignee_id === actor.id);
   const members = agents.filter(agent => agent.project_ids.includes(scope.project_id));
   const recipients: Principal[] = actor ? [actor, ...(admin ? members.map(agent => ({ role: "agent" as const, id: agent.id })) : [])] : [];
   const reminderStates: Record<Reminder["state"], string> = {
@@ -575,9 +596,9 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, 
       <p className="task-panels-text">{reminder.text}</p>
       <p className="task-panels-meta">{t("Recipient:", "Получатель:")} {label(reminder.recipient)} · {t("Author:", "Автор:")} {label(reminder.author)}</p>
       {canCancel(reminder) && <div className="row task-panels-actions">
-        {canSet && <Button variant="outline" disabled={action.busy || !!form}
+        {canSet && <Button variant="outline" disabled={page.busy || !!page.error || action.busy || !!form}
           onClick={() => setForm({ existing: reminder, recipient: reminder.recipient.id, text: reminder.text })}>{t("Edit", "Изменить")}</Button>}
-        <Button variant="outline" disabled={action.busy || form?.existing?.id === reminder.id} onClick={() => void action.run(async () => {
+        <Button variant="outline" disabled={page.busy || !!page.error || action.busy || form?.existing?.id === reminder.id} onClick={() => void action.run(async () => {
           await api("reminder_cancel", { ...scope, reminder_id: reminder.id });
           changed();
         })}>{t("Cancel reminder", "Отменить напоминание")}</Button>

@@ -1,7 +1,8 @@
 import express, { type CookieOptions, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
-import { authEnabled, browserSessionLifetimeMs, login, logout, pruneBrowserSessions, resolveAdmin } from './auth.js';
+import { authEnabled, browserSessionLifetimeMs, getAdmin, login, logout, pruneBrowserSessions, resolveAdmin } from './auth.js';
 import { AppError, fail } from './core.js';
 import type { openStore } from './db.js';
+import { purgeExpiredDrafts } from './domain/files.js';
 import { mountMcp, parseJsonBody, requireAllowedHost, requireSameOrigin } from './mcp.js';
 import { logOperationError, operationError, type OperationScope } from './operation-errors.js';
 import { createService } from './operations.js';
@@ -112,11 +113,17 @@ export function createApp(store: ReturnType<typeof openStore>) {
   const timer = setInterval(() => {
     const now = Date.now();
     void mcp.expireIdleSessions(now);
+    const timestamp = new Date(now).toISOString();
     try {
-      pruneBrowserSessions(store.db, new Date(now).toISOString());
+      pruneBrowserSessions(store.db, timestamp);
     } catch (error) {
       // Retry on the next sweep if SQLite is unavailable.
       logOperationError('prune_browser_sessions', operationError(error).body.error.code);
+    }
+    try {
+      store.transaction(() => purgeExpiredDrafts({ db: store.db, actor: getAdmin(store.db), now: timestamp }));
+    } catch (error) {
+      logOperationError('http', operationError(error).body.error.code);
     }
   }, maintenanceIntervalMs);
   timer.unref();
