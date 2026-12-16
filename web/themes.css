@@ -13,8 +13,8 @@
   --hover: light-dark(#eeede7, #272625);
   --control-border: light-dark(#c8c9bf, #3e403a);
   --control-hover-border: light-dark(#aaaea3, #66695e);
-  --placeholder: var(--muted);
   --overlay: light-dark(#252c2466, #0b101266);
+  --unread-surface: color-mix(in srgb, var(--surface) 85%, var(--accent-soft));
   --project-ink: light-dark(#a55322, #e6ae80);
   --project-surface: light-dark(#f5e5d6, #332a23);
   --avatar-ink: light-dark(#634a60, #f5deef);
@@ -81,8 +81,7 @@
 
 /* Shared controls and shell chrome, including native select menus and dialogs. */
 button, input, select, textarea,
-.task-board .board-overdue input,
-.shell .workspace-admin .workspace-admin-check input {
+.task-board .board-overdue input {
   accent-color: var(--accent-fill);
 }
 
@@ -93,40 +92,9 @@ button, a, input, select, textarea {
 option, optgroup { background: var(--surface); color: var(--ink); }
 ::selection { background: var(--accent-soft); color: var(--accent-dark); }
 
-.btn:hover:not(:disabled), .field:hover:not(:disabled) { border-color: var(--control-hover-border); }
-.field::placeholder { color: var(--placeholder); }
-.field[aria-invalid="true"] { border-color: var(--danger); }
-.btn.danger { border-color: var(--danger-border); }
-.btn.danger:hover:not(:disabled) { background: var(--danger-bg); border-color: var(--danger-hover-border); }
-
-.btn.primary {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-ink);
-}
-
-.btn.primary:hover:not(:disabled) {
-  border-color: var(--primary-hover);
-  background: var(--primary-hover);
-}
-
-.btn.primary:active:not(:disabled) {
-  border-color: var(--primary-pressed);
-  background: var(--primary-pressed);
-}
-
 .error { border-color: var(--danger-border); background: var(--danger-bg); }
 
-.dialog-backdrop,
-.dialog::backdrop,
-.shell .workspace-admin .workspace-admin-modal::backdrop { background: var(--overlay); }
-
 .shell-art-lines { stroke: light-dark(#6b665e, #93919b); }
-.shell-skill[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-soft); }
-
-.workspace-admin .workspace-admin-status[data-tone="success"],
-.workspace-admin .workspace-admin-note { color: var(--success); }
-.workspace-admin .workspace-admin-auth-tip { color: var(--warning); }
 
 .shell .shell-skill-content a { color: var(--accent-dark); }
 :is(.task-card-markdown, .shell-skill-content) hr {
@@ -145,21 +113,12 @@ option, optgroup { background: var(--surface); color: var(--ink); }
   font-family: var(--font-mono);
 }
 
-:root[data-style="minimal"] :is(.btn, .field, .badge,
+:root[data-style="minimal"] :is(.field,
 .task-card-box, .task-card-disclosure, .task-card-disclosure-toggle, .task-card-review-item,
 .workspace-admin .workspace-admin-permissions) { border-radius: var(--radius); }
 
-:root[data-style="minimal"] .dialog { border-radius: 7px; }
 :root[data-style="minimal"] .shell-first-art { width: min(100%, 156px); }
 
-:root[data-style="minimal"] :is(.shell-connect, .shell-skill, .shell-project-item) { padding-inline: 4px; }
-:root[data-style="minimal"] .shell-connect,
-:root[data-style="minimal"] .shell-skill {
-  border-width: 0 0 1px;
-  border-radius: 0;
-}
-
-:root[data-style="minimal"] .shell-connect .shell-feature-icon { display: none; }
 :root[data-style="minimal"] .task-card-box,
 :root[data-style="minimal"] .task-card-review-item,
 :root[data-style="minimal"] .task-panels .task-panels-form {
@@ -180,26 +139,25 @@ option, optgroup { background: var(--surface); color: var(--ink); }
   --board-card-gap: 6px;
 }
 
-:root[data-density="compact"] :is(.btn, .field, .shell-first-input > *,
+:root[data-density="compact"] :is(.field, .shell-first-input > *,
  .task-card-disclosure-toggle,
 .task-panels .task-panels-details > summary, .task-panels .task-panels-link,
 .workspace-admin .workspace-admin-check):not(textarea) {
   min-height: var(--compact-control);
 }
 
-:root[data-density="compact"] :is(.btn, .field, .task-card-disclosure-toggle, .task-panels .task-panels-details > summary) {
+:root[data-density="compact"] :is(.field, .task-card-disclosure-toggle, .task-panels .task-panels-details > summary) {
   padding-block: 3px;
 }
 
-:root[data-density="compact"] textarea.field { min-height: 62px; }
-:root[data-density="compact"] .shell-icon-btn { width: var(--compact-control); flex-basis: var(--compact-control); }
 :root[data-density="compact"] .shell-main { padding-top: 12px; padding-bottom: 22px; }
-:root[data-density="compact"] .shell-heading { min-height: 38px; margin-bottom: 12px; padding-bottom: 8px; }
+:root[data-density="compact"] .shell-secondary { --secondary-panel-padding: 14px; }
+:root[data-density="compact"] .shell-heading { margin-bottom: 12px; padding-bottom: 8px; }
 :root[data-density="compact"] .shell-project-item { min-height: 42px; padding-block: 5px; }
 :root[data-density="compact"] :is(.stack, .task-card-main, .task-card-form, .task-card-sidebar, .task-panels-section,
 .task-panels-form, .workspace-admin-modal) { gap: var(--compact-space); }
 :root[data-density="compact"] :is(.shell-page-stack, .task-panels, .workspace-admin) { gap: 14px; }
-:root[data-density="compact"] .shell-project-group { gap: 0; }
+:root[data-density="compact"] .shell-project-group { gap: 5px; }
 
 :root[data-density="compact"] .task-card-header { padding-block: 10px 8px; }
 :root[data-density="compact"] .task-card-body { padding-block: 10px 12px; }
@@ -208,14 +166,13 @@ option, optgroup { background: var(--surface); color: var(--ink); }
 :root[data-density="compact"] :is(.task-card-box, .task-card-review-item, .task-panels .task-panels-form,
 .task-panels .task-panels-list > :is(.task-panels-entry, .task-panels-file, .task-panels-result),
 .task-board .board-archive-row, .workspace-admin .workspace-admin-auth,
-.workspace-admin :is(.workspace-admin-list, .workspace-admin-events) > li) {
+.workspace-admin .workspace-admin-list > li, .workspace-admin .workspace-admin-event) {
   padding-block: var(--compact-space);
 }
 
 :root[data-density="compact"] .workspace-admin .workspace-admin-card { gap: 11px; }
-:root[data-density="compact"] .workspace-admin-settings .workspace-admin-card + .workspace-admin-card { padding-top: 14px; }
 :root[data-density="compact"] .workspace-admin .workspace-admin-filters { padding-bottom: 10px; }
-:root[data-density="compact"] .workspace-admin .workspace-admin-modal,
+:root[data-density="compact"] .workspace-admin-modal,
 :root[data-density="compact"] .shell-project-dialog { padding: 14px; }
 
 @media (pointer: coarse) {

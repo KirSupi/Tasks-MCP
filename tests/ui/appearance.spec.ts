@@ -260,3 +260,53 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await expect(page.getByRole('combobox', { name: 'Исполнитель', exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
+
+test('secondary pages and project dialogs fit 375px in both themes', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Длинное название проекта для проверки мобильной вёрстки');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openBoard(page, project);
+
+  for (const theme of ['Тёмная', 'Светлая'] as const) {
+    const appearance = await openAppearance(page);
+    const radio = choice(appearance, 'Тема', theme);
+    await radio.press('Space');
+    await expect(radio).toBeChecked();
+    for (const destination of ['Настройки', 'Входящие', 'Проекты', 'Помощь и скиллы']) {
+      if (destination !== 'Настройки') await navigateWorkspace(page, destination);
+      const main = page.getByRole('main');
+      await expect(main.getByRole('heading', { name: destination, exact: true })).toBeVisible();
+      const { scroll, width } = await main.evaluate(element => ({ scroll: element.scrollWidth, width: element.clientWidth }));
+      expect(scroll).toBeLessThanOrEqual(width);
+      await expectNoHorizontalOverflow(page);
+      if (destination === 'Проекты') {
+        const create = main.getByRole('button', { name: 'Новый проект' });
+        await create.press('Enter');
+        const dialog = page.getByRole('dialog', { name: 'Новый проект' });
+        await expect(dialog.getByRole('textbox', { name: 'Название проекта' })).toBeFocused();
+        await expectReadableAtNarrowWidth(dialog.getByRole('heading', { name: 'Новый проект' }));
+        await page.keyboard.press('Escape');
+        await expect(create).toBeFocused();
+      }
+    }
+  }
+});
+
+test('the compact sidebar keeps static Russian labels readable at 1024px', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.goto('/');
+  await customize(await openAppearance(page));
+  for (const label of [
+    page.getByText('Личное пространство', { exact: true }),
+    page.getByRole('link', { name: 'Помощь и скиллы', exact: true }).locator('span'),
+  ]) {
+    await expect(label).toBeVisible();
+    const fits = await label.evaluate(async element => {
+      await document.fonts.ready;
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const { left, right } = element.getBoundingClientRect();
+      return Array.from(text.getClientRects()).every(rectangle => rectangle.left >= left && rectangle.right <= right);
+    });
+    expect(fits).toBe(true);
+  }
+});

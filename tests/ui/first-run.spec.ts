@@ -75,3 +75,42 @@ russianTest('first run creates a project and populates its board at mobile width
   await expect(todo.getByRole('button', { name: title, exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
+
+test('the authentication flow restores dialog focus and supports signing in by keyboard in Russian', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/#settings');
+  const name = page.getByRole('textbox', { name: 'Key name', exact: true });
+  await name.fill('Browser key');
+  await name.press('Enter');
+  const issued = page.getByRole('dialog', { name: 'Key created' });
+  const secret = issued.getByRole('textbox', { name: 'Secret key' });
+  await expect(secret).toBeFocused();
+  const key = await secret.inputValue();
+  await secret.press('Escape');
+  await expect(name).toBeFocused();
+
+  const enable = page.getByRole('button', { name: 'Enable authentication' });
+  await enable.press('Enter');
+  const confirmation = page.getByRole('dialog', { name: 'Enable authentication' });
+  const password = confirmation.getByLabel('Valid administrator key');
+  await expect(password).toBeFocused();
+  await password.press('Escape');
+  await expect(enable).toBeFocused();
+  await enable.press('Enter');
+  await password.fill(key);
+  await password.press('Enter');
+
+  await expect(page.getByRole('heading', { name: 'Sign in to Tasks MCP' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('ru');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Вход в Tasks MCP' })).toBeVisible();
+  const login = page.getByLabel('Ключ администратора', { exact: true });
+  await expect(login).toBeFocused();
+  await login.fill('invalid');
+  await login.press('Enter');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await login.fill(key);
+  await login.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});

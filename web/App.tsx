@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ArrowRight, BookOpen, ChevronsUpDown, CircleHelp, Columns2, Ellipsis, Folder, Inbox as InboxIcon, LogOut, Moon, PanelLeft, Plus, RefreshCw, Settings as SettingsIcon, Sun, X } from "lucide-react";
+import { Archive, ArrowRight, BookOpen, ChevronRight, ChevronsUpDown, CircleCheck, CircleHelp, Columns2, Ellipsis, Folder, Inbox as InboxIcon, LogOut, Moon, PanelLeft, Pencil, Plus, RefreshCw, Settings as SettingsIcon, Sun, X } from "lucide-react";
 import Markdown from "react-markdown";
+import { LanguageSelect } from "./Appearance.js";
 import Board from "./Board.js";
 import { ChangeTargetContext, type ChangeTarget } from "./ChangeTarget.js";
 import { Button } from "./components/ui/button.js";
-import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./components/ui/dialog.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu.js";
 import { Input } from "./components/ui/input.js";
 import { ProjectMark } from "./components/ui/project-mark.js";
@@ -35,6 +36,11 @@ const pageLabels: Record<Page, readonly [string, string]> = {
   projects: ["Projects", "Проекты"],
   settings: ["Settings", "Настройки"],
   help: ["Help and skills", "Помощь и скиллы"],
+};
+const pageDescriptions: Record<"projects" | "settings" | "help", readonly [string, string]> = {
+  projects: ["Manage your active and archived projects.", "Управляйте активными и архивными проектами."],
+  settings: ["Personal preferences, agent access, and installation settings.", "Личные настройки, доступ агентов и параметры установки."],
+  help: ["Connect an MCP client and explore the built-in skills.", "Подключите MCP-клиент и изучите встроенные скиллы."],
 };
 function readPage(): Page {
   const hash = window.location.hash.slice(1);
@@ -171,7 +177,7 @@ function ProjectDialog({ editor, onClose, onSaved }: {
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
-    <DialogContent className="shell-project-dialog" aria-describedby={undefined}
+    <DialogContent className="shell-project-dialog" aria-describedby={editingName ? undefined : "project-dialog-description"}
       onPointerDownOutside={event => event.preventDefault()}
       onCloseAutoFocus={event => {
         event.preventDefault();
@@ -185,12 +191,12 @@ function ProjectDialog({ editor, onClose, onSaved }: {
       </div>
       {editingName ? <label className="stack shell-label">{t("Project name", "Название проекта")}
         <Input value={name} onChange={event => setName(event.target.value)} placeholder={t("For example, Website redesign", "Например, Редизайн сайта")} maxLength={200} required autoFocus />
-      </label> : <p className="muted">
+      </label> : <DialogDescription id="project-dialog-description" className="muted">
         {editor.action === "archive"
           ? t(`“${editor.project.name}” will remain available in read-only mode. You can restore it from the archive.`,
             `«${editor.project.name}» останется доступен для чтения. Вернуть проект в работу можно из архива.`)
           : t(`“${editor.project.name}” will be available for work again.`, `«${editor.project.name}» снова будет доступен для работы.`)}
-      </p>}
+      </DialogDescription>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row shell-dialog-actions">
         <Button variant="outline" disabled={busy} onClick={onClose}>{t("Cancel", "Отмена")}</Button>
@@ -213,14 +219,14 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
   const archived = projects.filter(project => project.archived);
   function renderGroup(items: Project[], title: string, empty: string) {
     return <section className="stack shell-project-group" aria-label={title}>
-      <h2>{title} <span className="muted">{items.length}</span></h2>
-      {items.length === 0 && <p className="muted shell-list-empty">{empty}</p>}
-      {items.map(project => <article className="shell-project-item" key={project.id}>
-        <span className="muted"><Icon name="projects" /></span>
+      <h2>{title} <span className="shell-count">{items.length}</span></h2>
+      {items.length === 0 && <p className="shell-surface muted shell-list-empty">{empty}</p>}
+      {items.map(project => <article className="shell-surface shell-project-item" key={project.id}>
+        <ProjectMark alternate={project.id !== selectedId} />
         <div className="shell-project-name">
           <h3><a href="#board" onClick={event => { event.preventDefault(); onOpen(project.id); }}>{project.name}</a></h3>
-          {project.archived && <span className="muted">{t("Read-only", "Только чтение")}</span>}
-          {!project.archived && project.id === selectedId && <span className="muted">{t("Current project", "Текущий проект")}</span>}
+          {project.archived && <span className="shell-status"><Archive aria-hidden="true" />{t("Read-only", "Только чтение")}</span>}
+          {!project.archived && project.id === selectedId && <span className="shell-status" data-tone="accent"><CircleCheck aria-hidden="true" />{t("Current project", "Текущий проект")}</span>}
         </div>
         {project.archived ? <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</Button> :
           <ProjectActions project={project} onEdit={onEdit} />}
@@ -253,8 +259,8 @@ function ProjectActions({ project, onEdit }: { project: Project; onEdit: (editor
       trigger.current?.focus();
       onEdit({ action, project });
     }}>
-      <DropdownMenuItem onSelect={() => { selected.current = "rename"; }}>{t("Rename", "Переименовать")}</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => { selected.current = "archive"; }}>{t("Archive", "Архивировать")}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => { selected.current = "rename"; }}><Pencil aria-hidden="true" />{t("Rename", "Переименовать")}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => { selected.current = "archive"; }}><Archive aria-hidden="true" />{t("Archive", "Архивировать")}</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -323,8 +329,7 @@ function HelpPage({ authEnabled }: { authEnabled: boolean }) {
   const detailMessage = detailError?.name === selected ? detailError?.message : undefined;
 
   return <div className="stack shell-page-stack">
-    <section className="panel shell-connect">
-      <span className="shell-feature-icon"><Icon name="help" /></span>
+    <section className="shell-surface shell-connect">
       <div>
         <h2>{t("Connect to MCP", "Подключение к MCP")}</h2>
         <p className="muted">{t("Streamable HTTP transport. Enter this address in your MCP client settings:", "Транспорт Streamable HTTP. Укажите этот адрес в настройках MCP-клиента:")}</p>
@@ -338,23 +343,23 @@ function HelpPage({ authEnabled }: { authEnabled: boolean }) {
     <section className="stack" aria-labelledby="skills-title">
       <div className="row shell-spread">
         <h2 id="skills-title">{t("Built-in skills", "Встроенные скиллы")}</h2>
-        <button className="btn" onClick={() => {
+        <Button variant="outline" onClick={() => {
           setListError(""); setDetailError(null); setSkill(null); setRefresh(value => value + 1);
-        }}><Icon name="refresh" size={16} /> {t("Refresh", "Обновить")}</button>
+        }}><Icon name="refresh" size={16} /> {t("Refresh", "Обновить")}</Button>
       </div>
       {listError && <p className="error" role="alert">{listError}</p>}
       {!listError && skills === null && <p className="muted" role="status">{t("Loading skills…", "Загружаем скиллы…")}</p>}
-      {skills?.length === 0 && <p className="panel muted shell-list-empty">{t("No built-in skills yet.", "Встроенных скиллов пока нет.")}</p>}
+      {skills?.length === 0 && <p className="shell-surface muted shell-list-empty">{t("No built-in skills yet.", "Встроенных скиллов пока нет.")}</p>}
       {!!skills?.length && <div className="shell-skills">
-        <div className="stack">
+        <div className="shell-skill-list">
           {skills.map(item =>
-            <button type="button" key={item.name} className="panel shell-skill" aria-pressed={selected === item.name}
+            <Button variant="outline" key={item.name} className="shell-surface shell-skill" aria-pressed={selected === item.name}
               aria-controls="skill-content" onClick={() => selectSkill(item.name)}>
-              <span className="row shell-spread"><strong lang="en">{skillTitles[item.name] ?? item.name}</strong><span className="badge">{item.version}</span></span>
-              <span className="muted" lang="en">{item.summary}</span>
-            </button>)}
+              <span className="shell-skill-title"><strong lang="en">{skillTitles[item.name] ?? item.name}</strong><span className="shell-count">{item.version}</span></span>
+              <span className="muted shell-skill-summary" lang="en">{item.summary}</span>
+            </Button>)}
         </div>
-        <article className="panel shell-skill-content" id="skill-content" ref={article} tabIndex={-1}
+        <article className="shell-surface shell-skill-content" id="skill-content" ref={article} tabIndex={-1}
           aria-label={t("Skill instructions", "Инструкция скилла")} aria-busy={!ready && !detailMessage}>
           {detailMessage ? <p className="error" role="alert">{detailMessage}</p> : ready
             ? <div className="shell-skill-markdown" lang="en">
@@ -382,38 +387,48 @@ function Gate({ startup, message, onLogin, onRetry }: {
 }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ text: string; language: ReturnType<typeof useLanguage> } | null>(null);
+  const language = useLanguage();
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!key.trim() || busy) return;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       await onLogin(key);
       setKey("");
     } catch (failure) {
-      setError(errorMessage(failure));
+      setError({ text: errorMessage(failure), language });
     } finally {
       setBusy(false);
     }
   }
 
   return <main className="shell-gate">
-    <div className="shell-gate-main stack">
-      <Brand />
+    <div className="shell-gate-main shell-surface stack">
+      <div className="row shell-spread">
+        <Brand />
+        {startup === "login" && <ThemeButton />}
+      </div>
       {startup === "login" ? <form className="stack shell-login" onSubmit={submit}>
-        <h1>{t("Sign in to Tasks MCP", "Вход в Tasks MCP")}</h1>
-        <p className="muted">{t("Enter the administrator key to open the workspace.", "Введите ключ администратора, чтобы открыть рабочее пространство.")}</p>
+        <div className="shell-login-heading">
+          <h1>{t("Sign in to Tasks MCP", "Вход в Tasks MCP")}</h1>
+          <p className="muted">{t("Enter the administrator key to open the workspace.", "Введите ключ администратора, чтобы открыть рабочее пространство.")}</p>
+        </div>
         <label className="stack shell-label">{t("Administrator key", "Ключ администратора")}
           <Input type="password" autoComplete="current-password" value={key}
-            onChange={event => setKey(event.target.value)} placeholder={t("Enter key", "Введите ключ")} required autoFocus />
+            onChange={event => { setKey(event.target.value); setError(null); }}
+            placeholder={t("Enter key", "Введите ключ")} required autoFocus />
         </label>
-        {(error || message) && <p className="error" role="alert">{error || message}</p>}
+        {(error || message) && <p className="error" role="alert">{error
+          ? error.language === language ? error.text : t("Sign-in failed.", "Не удалось войти.")
+          : message}</p>}
         <Button type="submit" disabled={busy || !key.trim()}>{busy ? t("Signing in…", "Входим…") : t("Sign in", "Войти")}</Button>
+        <LanguageSelect className="shell-login-language" />
       </form> : startup === "failed" ? <>
         <h1>{t("Could not open the workspace", "Не удалось открыть пространство")}</h1>
         <p className="error" role="alert">{message}</p>
-        <button className="btn primary" onClick={onRetry}><Icon name="refresh" /> {t("Try again", "Повторить")}</button>
+        <Button onClick={onRetry}><Icon name="refresh" /> {t("Try again", "Повторить")}</Button>
       </> : <p className="muted" role="status">{t("Connecting to the workspace…", "Подключаем рабочее пространство…")}</p>}
     </div>
   </main>;
@@ -763,7 +778,16 @@ export default function App() {
               <PanelLeft aria-hidden="true" />
             </Button>
           </SheetTrigger>}
-          {narrow && page === "board" ? <strong>Tasks</strong> : project ? <>
+          {page !== "board" ? <nav className="shell-breadcrumb" aria-label={t("Breadcrumb", "Навигационная цепочка")}>
+            {page === "inbox" && project ? <>
+              <ProjectMark alternate={alternateMark(project)} /><span className="shell-crumb-project" title={project.name}>{project.name}</span>
+              <ChevronRight aria-hidden="true" size={13} />
+            </> : <>
+              <span className="shell-crumb-parent">{t("Workspace", "Пространство")}</span>
+              <ChevronRight className="shell-crumb-parent" aria-hidden="true" size={13} />
+            </>}
+            <strong aria-current="page">{t(...pageLabels[page])}</strong>
+          </nav> : narrow ? <strong>Tasks</strong> : project ? <>
             <span className="shell-crumb-parent">{t("Projects", "Проекты")}</span><span className="shell-crumb-parent" aria-hidden="true">/</span>
             <ProjectMark alternate={alternateMark(project)} /><strong title={project.name}>{project.name}</strong>
           </> : <strong>{t("Workspace", "Пространство")}</strong>}
@@ -771,15 +795,25 @@ export default function App() {
         {page !== "settings" && <ThemeButton />}
       </header>
       <main className={`shell-main${firstRun ? " shell-main-first" : ""}`} id="main-content" tabIndex={-1}>
-      {page !== "board" && !firstRun && <header className="shell-heading">
-        <h1>{t(...pageLabels[page])}</h1>
-        {page === "inbox" && project && <span className="muted shell-heading-context">{project.name}</span>}
-        {page === "projects" && <button className="btn primary" onClick={() => editProject({ action: "create" })}>
-          <Icon name="add" /> {t("New project", "Новый проект")}
-        </button>}
-      </header>}
-      {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
-      {content}
+        {page === "board" || firstRun ? <>
+          {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
+          {content}
+        </> : <div className="shell-secondary">
+          <header className="shell-heading">
+            <span className="shell-heading-icon"><Icon name={page} size={23} /></span>
+            <div className="shell-heading-copy">
+              <h1>{t(...pageLabels[page])}</h1>
+              <p className="muted">{page === "inbox"
+                ? t(`Task activity in ${project?.name ?? ""}`, `События задач проекта «${project?.name ?? ""}»`)
+                : t(...pageDescriptions[page])}</p>
+            </div>
+            {page === "projects" && <Button className="shell-heading-action" onClick={() => editProject({ action: "create" })}>
+              <Icon name="add" /> {t("New project", "Новый проект")}
+            </Button>}
+          </header>
+          {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
+          {content}
+        </div>}
       </main>
     </div>
     {editor && <ProjectDialog editor={editor} onClose={() => editProject(null)}

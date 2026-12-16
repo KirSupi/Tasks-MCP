@@ -7,6 +7,9 @@ test('project menu supports keyboard dismissal, rename, archive and restore', as
   const task = await createTask(request, baseURL!, project, 'Карточка сохранится');
   await openBoard(page, project);
   await page.getByRole('link', { name: 'Проекты', exact: true }).click();
+  const breadcrumb = page.getByRole('navigation', { name: 'Навигационная цепочка' });
+  await expect(breadcrumb.locator('[aria-current="page"]')).toHaveText('Проекты');
+  await expect(breadcrumb).not.toContainText(project.name);
 
   const active = page.getByRole('region', { name: 'Активные' });
   const archived = page.getByRole('region', { name: 'Архив', exact: true });
@@ -30,6 +33,11 @@ test('project menu supports keyboard dismissal, rename, archive and restore', as
 
   const renamed = `${project.name} — новый`;
   const renameDialog = page.getByRole('dialog', { name: 'Переименовать проект' });
+  await expect(renameDialog.getByRole('textbox', { name: 'Название проекта' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(actions).toBeFocused();
+  await actions.press('Enter');
+  await rename.press('Enter');
   await renameDialog.getByRole('textbox', { name: 'Название проекта' }).fill(renamed);
   await renameDialog.getByRole('button', { name: 'Сохранить' }).click();
   await expect(row(active, renamed)).toBeVisible();

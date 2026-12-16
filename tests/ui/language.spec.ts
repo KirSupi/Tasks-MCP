@@ -14,6 +14,7 @@ test('Settings switches between English and Russian, saves the choice, and keeps
   await english.getByRole('radio', { name: 'Dark', exact: true }).check();
   await englishLanguage.selectOption({ label: 'Русский' });
   await expect(russianLanguage).toHaveValue('ru');
+  await expect(page.getByRole('navigation', { name: 'Навигационная цепочка' }).locator('[aria-current="page"]')).toHaveText('Настройки');
   await expect(page.getByRole('link', { name: 'Настройки', exact: true })).toBeVisible();
   await expect(page).toHaveTitle('Tasks MCP — Рабочее пространство');
   await expect(root).toHaveAttribute('lang', 'ru');

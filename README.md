@@ -29,6 +29,12 @@ English is the default. In **Settings**, switch the interface to Russian or back
 
 Preferences apply to all projects in the current browser. They do not change project content, the language of the bundled agent skills or preferences in other browser profiles.
 
+### Using the board
+
+- Press `/` to focus **Search tasks**. Search by title or task number, or open **Filter** to narrow the board by status, assignee, or overdue tasks.
+- Choose **Display → Show assignees** to show assignees on cards. The board remembers this choice in your browser.
+- To change a task’s status, drag its card to another column or open the card’s ellipsis (**Move task**) and choose a status. Select the card itself to open task details in the right-side sheet.
+
 ## Agent skills
 
 Read the guides in [Help](http://127.0.0.1:8765/#help), or retrieve them through MCP with `skills_list` and `skill_get`.

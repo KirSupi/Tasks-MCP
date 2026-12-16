@@ -1,6 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Copy, Plus } from 'lucide-react';
 import { api, ApiError, toLocal, uuid, type Agent, type Project } from './api.js';
 import Appearance from './Appearance.js';
+import { Button } from './components/ui/button.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
+import { Input } from './components/ui/input.js';
 import { language, locale, t } from './i18n.js';
 import './settings.css';
 
@@ -25,24 +29,28 @@ function keyDate(iso: string) {
     : new Date(`${local}Z`).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 }
 
-function Modal({ title, children, onClose, busy = false }: {
+function Modal({ title, description, children, onClose, busy = false, returnFocus }: {
   title: string;
+  description: string;
   children: ReactNode;
   onClose: () => void;
   busy?: boolean;
+  returnFocus: () => HTMLElement | null;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-  return <dialog ref={dialog} className="dialog workspace-admin-modal" aria-labelledby={titleId}
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-    <h3 id={titleId}>{title}</h3>
-    {children}
-  </dialog>;
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <DialogContent className="workspace-admin-modal"
+      onPointerDownOutside={event => event.preventDefault()}
+      onCloseAutoFocus={event => {
+        event.preventDefault();
+        const target = returnFocus();
+        if (target?.isConnected && !target.matches(':disabled')) target.focus();
+        else document.getElementById('main-content')?.focus();
+      }}>
+      <DialogTitle>{title}</DialogTitle>
+      <DialogDescription className="muted">{description}</DialogDescription>
+      {children}
+    </DialogContent>
+  </Dialog>;
 }
 
 function NewAgent({ onChanged }: Pick<Props, 'onChanged'>) {
@@ -77,12 +85,12 @@ function NewAgent({ onChanged }: Pick<Props, 'onChanged'>) {
     <div className="workspace-admin-inline-form">
       <label className="workspace-admin-field">
         {t('Agent name', 'Имя агента')}
-        <input className="field" value={name} required maxLength={200} disabled={busy}
+        <Input value={name} required maxLength={200} disabled={busy}
           placeholder={t('For example, Build', 'Например, Сборка')} onChange={event => setName(event.target.value)}/>
       </label>
-      <button className="btn primary" type="submit" disabled={busy || !name.trim()}>
+      <Button type="submit" disabled={busy || !name.trim()}><Plus aria-hidden="true" />
         {busy ? t('Creating…', 'Создание…') : t('Create agent', 'Создать агента')}
-      </button>
+      </Button>
     </div>
     {error && <p className="error" role="alert">{errorMessage(error)}</p>}
     {result && <p className="workspace-admin-note" role="status">
@@ -100,6 +108,8 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string[] | null>(null);
   const [copied, setCopied] = useState(false);
+  const manageAccess = useRef<HTMLButtonElement>(null);
+  const saveAccess = useRef<HTMLButtonElement>(null);
   const current = saved ?? agent.project_ids;
   const editing = baseline !== null;
   const original = baseline ?? current;
@@ -164,21 +174,21 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
         <p className="muted workspace-admin-agent-id">{t('Agent ID:', 'ID агента:')} <code>{agent.id}</code></p>
       </div>
       <div className="workspace-admin-actions">
-        <button className="btn" type="button" onClick={() => { void copyId(); }}>
+        <Button variant="ghost" onClick={() => { void copyId(); }}><Copy aria-hidden="true" />
           {copied ? t('ID copied', 'ID скопирован') : t('Copy ID', 'Скопировать ID')}
-        </button>
-        <button className="btn" type="button" aria-expanded={editing} disabled={busy} onClick={() => {
+        </Button>
+        <Button variant="outline" ref={manageAccess} aria-expanded={editing} disabled={busy} onClick={() => {
           setBaseline(editing ? null : current);
           setDraft(null);
           setError(null);
-        }}>{editing ? t('Cancel', 'Отмена') : t('Manage access', 'Настроить доступ')}</button>
+        }}>{editing ? t('Cancel', 'Отмена') : t('Manage access', 'Настроить доступ')}</Button>
       </div>
     </div>
     {!editing && <div className="workspace-admin-tags">
       {current.length === 0 && <span className="muted">{t('No project access', 'Нет доступа к проектам')}</span>}
       {current.map(id => {
         const project = projects.find(item => item.id === id);
-        return <span className="badge" key={id}>{project?.name ?? id}{project?.archived && t(' · archived', ' · архив')}</span>;
+        return <span className="workspace-admin-tag" key={id}>{project?.name ?? id}{project?.archived && t(' · archived', ' · архив')}</span>;
       })}
     </div>}
     {editing && <form className="workspace-admin-form" onSubmit={event => {
@@ -201,27 +211,30 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
         </label>)}
       </fieldset>
       <div className="workspace-admin-actions">
-        <button className="btn primary" type="submit" disabled={busy || !changed}>
+        <Button ref={saveAccess} type="submit" disabled={busy || !changed}>
           {busy ? t('Saving…', 'Сохранение…') : t('Save access', 'Сохранить доступ')}
-        </button>
+        </Button>
       </div>
     </form>}
     {!confirm && error && <p className="error" role="alert">{errorMessage(error)}</p>}
-    {confirm && <Modal title={t('Revoke project access?', 'Отозвать доступ к проектам?')} onClose={() => setConfirm(false)} busy={busy}>
-      <p>{t(`Agent “${agent.name}” will lose access to these projects: ${removedNames}.`, `Агент «${agent.name}» потеряет доступ к проектам: ${removedNames}.`)}</p>
+    {confirm && <Modal title={t('Revoke project access?', 'Отозвать доступ к проектам?')}
+      description={t(`Agent “${agent.name}” will lose access to these projects: ${removedNames}.`, `Агент «${agent.name}» потеряет доступ к проектам: ${removedNames}.`)}
+      onClose={() => setConfirm(false)} busy={busy} returnFocus={() => saveAccess.current ?? manageAccess.current}>
       <p className="muted">{t('Active assignments will be removed and pending reminders will be canceled.', 'Активные назначения будут сняты, ожидающие напоминания отменены.')}</p>
       {error && <p className="error" role="alert">{errorMessage(error)}</p>}
       <div className="workspace-admin-actions">
-        <button className="btn" type="button" autoFocus disabled={busy} onClick={() => setConfirm(false)}>{t('Cancel', 'Отмена')}</button>
-        <button className="btn danger" type="button" disabled={busy} onClick={() => { void save(); }}>
+        <Button variant="outline" disabled={busy} onClick={() => setConfirm(false)}>{t('Cancel', 'Отмена')}</Button>
+        <Button variant="destructive" disabled={busy} onClick={() => { void save(); }}>
           {busy ? t('Saving…', 'Сохранение…') : t('Revoke access', 'Отозвать доступ')}
-        </button>
+        </Button>
       </div>
     </Modal>}
   </li>;
 }
 
-function SecretDialog({ secret, onClose }: { secret: NewKey; onClose: () => void }) {
+function SecretDialog({ secret, onClose, returnFocus }: {
+  secret: NewKey; onClose: () => void; returnFocus: () => HTMLElement | null;
+}) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -237,17 +250,17 @@ function SecretDialog({ secret, onClose }: { secret: NewKey; onClose: () => void
     }
   }
 
-  return <Modal title={t('Key created', 'Ключ создан')} onClose={onClose}>
-    <p>{t(`Save the key “${secret.name}” somewhere safe. It’s only shown once.`, `Сохраните ключ «${secret.name}» в безопасном месте. Он показывается только сейчас.`)}</p>
+  return <Modal title={t('Key created', 'Ключ создан')} onClose={onClose} returnFocus={returnFocus}
+    description={t(`Save the key “${secret.name}” somewhere safe. It’s only shown once.`, `Сохраните ключ «${secret.name}» в безопасном месте. Он показывается только сейчас.`)}>
     <label className="workspace-admin-field">
       {t('Secret key', 'Секретный ключ')}
-      <input className="field workspace-admin-secret" ref={input} value={secret.secret} readOnly
-        spellCheck={false} autoComplete="off" autoFocus onFocus={event => event.target.select()}/>
+      <Input className="workspace-admin-secret" ref={input} value={secret.secret} readOnly
+        spellCheck={false} autoComplete="off" onFocus={event => event.target.select()}/>
     </label>
     {copyFailed && <p className="error" role="alert">{t('Copy the selected key manually.', 'Скопируйте выделенный ключ вручную.')}</p>}
     <div className="workspace-admin-actions">
-      <button className="btn" type="button" onClick={() => { void copy(); }}>{copied ? t('Copied', 'Скопировано') : t('Copy key', 'Скопировать ключ')}</button>
-      <button className="btn primary" type="button" onClick={onClose}>{t('Close', 'Закрыть')}</button>
+      <Button variant="outline" onClick={() => { void copy(); }}><Copy aria-hidden="true" />{copied ? t('Copied', 'Скопировано') : t('Copy key', 'Скопировать ключ')}</Button>
+      <Button onClick={onClose}>{t('Close', 'Закрыть')}</Button>
     </div>
   </Modal>;
 }
@@ -269,6 +282,9 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
   const [busy, setBusy] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState<Issue | null>(null);
+  const keyName = useRef<HTMLInputElement>(null);
+  const authToggle = useRef<HTMLButtonElement>(null);
+  const revokeTrigger = useRef<HTMLButtonElement | null>(null);
   const agentOwner = agents.find(agent => agent.id === ownerId);
   const adminKeyCount = keys?.filter(key => key.owner.role === 'admin' && key.revoked_at === null).length ?? 0;
 
@@ -346,7 +362,7 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
   }
 
   const visibleKeys = keys?.filter(key => showRevoked || key.revoked_at === null);
-  return <section className="panel workspace-admin-card" aria-labelledby="settings-security">
+  return <section className="shell-surface workspace-admin-card" aria-labelledby="settings-security">
     <div className="workspace-admin-section-heading">
       <p className="workspace-admin-eyebrow">{t('Security', 'Безопасность')}</p>
       <h2 id="settings-security">{t('Keys and authentication', 'Ключи и авторизация')}</h2>
@@ -366,20 +382,20 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
           {t('Create and save an administrator key first.', 'Сначала создайте ключ администратора и сохраните его.')}
         </p>}
       </div>
-      <button className="btn" type="button" disabled={busy || authEnabled === undefined || (!authEnabled && adminKeyCount === 0)}
+      <Button variant="outline" ref={authToggle} disabled={busy || authEnabled === undefined || (!authEnabled && adminKeyCount === 0)}
         onClick={() => { setError(null); setSwitchTo(!authEnabled); }}>
         {authEnabled ? t('Disable authentication', 'Отключить авторизацию') : t('Enable authentication', 'Включить авторизацию')}
-      </button>
+      </Button>
     </div>
     {loadError && <div className="workspace-admin-list-heading">
       <p className="error" role="alert">{errorMessage(loadError)}</p>
-      <button className="btn" type="button" onClick={() => { setLoadError(null); setLoadAttempt(loadAttempt + 1); }}>{t('Retry loading keys', 'Повторить загрузку ключей')}</button>
+      <Button variant="outline" onClick={() => { setLoadError(null); setLoadAttempt(loadAttempt + 1); }}>{t('Retry loading keys', 'Повторить загрузку ключей')}</Button>
     </div>}
     <form className="workspace-admin-form" onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="workspace-admin-inline-form">
         <label className="workspace-admin-field">
           {t('Key owner', 'Владелец ключа')}
-          <select className="field" value={agentOwner?.id ?? ''} disabled={busy || !keys}
+          <select className="ui-input" value={agentOwner?.id ?? ''} disabled={busy || !keys}
             onChange={event => setOwnerId(event.target.value)}>
             <option value="">{t('Administrator', 'Администратор')}</option>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
@@ -387,10 +403,10 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
         </label>
         <label className="workspace-admin-field">
           {t('Key name', 'Название ключа')}
-          <input className="field" value={name} required maxLength={200} disabled={busy || !keys}
+          <Input ref={keyName} value={name} required maxLength={200} disabled={busy || !keys}
             placeholder={t('For example, Workstation', 'Например, Рабочая станция')} onChange={event => setName(event.target.value)}/>
         </label>
-        <button className="btn primary" type="submit" disabled={busy || !keys || !name.trim()}>{t('Create key', 'Создать ключ')}</button>
+        <Button type="submit" disabled={busy || !keys || !name.trim()}><Plus aria-hidden="true" />{t('Create key', 'Создать ключ')}</Button>
       </div>
       {error && !revoke && switchTo === null && <p className="error" role="alert">{errorMessage(error)}</p>}
     </form>
@@ -421,45 +437,52 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
               </span>
               {!key.revoked_at && (lastAdmin
                 ? <small className="muted">{t('Last administrator key', 'Последний ключ администратора')}</small>
-                : <button className="btn danger" type="button" disabled={busy} onClick={() => { setError(null); setRevoke(key); }}>
+                 : <Button variant="destructive" disabled={busy} onClick={event => {
+                   revokeTrigger.current = event.currentTarget;
+                   setError(null);
+                   setRevoke(key);
+                 }}>
                   {t('Revoke', 'Отозвать')}
-                </button>)}
+                 </Button>)}
             </div>
           </li>;
         })}
       </ul>
     </>}
     {!keys && !loadError && <p className="muted" role="status">{t('Loading keys…', 'Загрузка ключей…')}</p>}
-    {secret && <SecretDialog secret={secret} onClose={() => setSecret(null)}/>}
-    {revoke && <Modal title={t('Revoke key?', 'Отозвать ключ?')} onClose={() => { setRevoke(null); setError(null); }} busy={busy}>
-      <p>{t(`The key “${revoke.name}” will stop working and any sessions using it will end.`,
-        `Ключ «${revoke.name}» перестанет действовать. Связанные с ним сеансы будут завершены.`)}</p>
+    {secret && <SecretDialog secret={secret} onClose={() => setSecret(null)} returnFocus={() => keyName.current}/>}
+    {revoke && <Modal title={t('Revoke key?', 'Отозвать ключ?')}
+      description={t(`The key “${revoke.name}” will stop working and any sessions using it will end.`,
+        `Ключ «${revoke.name}» перестанет действовать. Связанные с ним сеансы будут завершены.`)}
+      onClose={() => { setRevoke(null); setError(null); }} busy={busy}
+      returnFocus={() => revokeTrigger.current?.isConnected ? revokeTrigger.current : keyName.current}>
       {error && <p className="error" role="alert">{errorMessage(error)}</p>}
       <div className="workspace-admin-actions">
-        <button className="btn" type="button" autoFocus disabled={busy} onClick={() => { setRevoke(null); setError(null); }}>{t('Cancel', 'Отмена')}</button>
-        <button className="btn danger" type="button" disabled={busy} onClick={() => { void revokeKey(); }}>
+        <Button variant="outline" onClick={() => { setRevoke(null); setError(null); }} disabled={busy}>{t('Cancel', 'Отмена')}</Button>
+        <Button variant="destructive" disabled={busy} onClick={() => { void revokeKey(); }}>
           {busy ? t('Revoking…', 'Отзыв…') : t('Revoke key', 'Отозвать ключ')}
-        </button>
+        </Button>
       </div>
     </Modal>}
-    {switchTo !== null && <Modal title={switchTo ? t('Enable authentication', 'Включить авторизацию') : t('Disable authentication', 'Отключить авторизацию')} onClose={closeSwitch} busy={busy}>
-      <p>{switchTo
+    {switchTo !== null && <Modal title={switchTo ? t('Enable authentication', 'Включить авторизацию') : t('Disable authentication', 'Отключить авторизацию')}
+      onClose={closeSwitch} busy={busy} returnFocus={() => authToggle.current}
+      description={switchTo
         ? t('Current sessions will end. You’ll need an administrator key the next time you sign in.',
           'Текущие сеансы будут завершены. Для следующего входа понадобится ключ администратора.')
         : t('Current sessions will end. The browser will return to trusted mode and agents will connect using their IDs.',
-          'Текущие сеансы будут завершены. Браузер вернётся в доверенный режим, а агенты будут подключаться по ID.')}</p>
+          'Текущие сеансы будут завершены. Браузер вернётся в доверенный режим, а агенты будут подключаться по ID.')}>
       <form className="workspace-admin-form" onSubmit={event => { event.preventDefault(); void changeAuth(); }}>
         <label className="workspace-admin-field">
           {t('Valid administrator key', 'Действующий ключ администратора')}
-          <input className="field" type="password" value={adminKey} required autoFocus autoComplete="off" disabled={busy}
+          <Input type="password" value={adminKey} required autoComplete="off" disabled={busy}
             onChange={event => setAdminKey(event.target.value)}/>
         </label>
         {error && <p className="error" role="alert">{errorMessage(error)}</p>}
         <div className="workspace-admin-actions">
-          <button className="btn" type="button" disabled={busy} onClick={closeSwitch}>{t('Cancel', 'Отмена')}</button>
-          <button className="btn primary" type="submit" disabled={busy || !adminKey.trim()}>
+          <Button variant="outline" disabled={busy} onClick={closeSwitch}>{t('Cancel', 'Отмена')}</Button>
+          <Button type="submit" disabled={busy || !adminKey.trim()}>
             {busy ? t('Saving…', 'Сохранение…') : switchTo ? t('Enable', 'Включить') : t('Disable', 'Отключить')}
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>}
@@ -507,7 +530,7 @@ function Preferences({ settings, onSettings, onChanged }: {
     <div className="workspace-admin-inline-form">
       <label className="workspace-admin-field">
         {t('Time zone', 'Часовой пояс')}
-        <input className="field" list="settings-timezones" value={timezone} required placeholder={t('UTC', 'Europe/Moscow')} disabled={busy}
+        <Input list="settings-timezones" value={timezone} required placeholder={t('UTC', 'Europe/Moscow')} disabled={busy}
           aria-describedby="settings-timezone-help"
           onChange={event => { setTimezone(event.target.value); setSaved(false); }}/>
         <small id="settings-timezone-help" className="muted">{t('For example, UTC or Europe/Moscow.', 'Например, UTC или Europe/Moscow.')}</small>
@@ -518,7 +541,7 @@ function Preferences({ settings, onSettings, onChanged }: {
       </label>
       <label className="workspace-admin-field">
         {t('Maximum attachment size (bytes)', 'Максимальный размер вложения, байт')}
-        <input className="field" type="number" min="1" step="1" value={fileBytes} required disabled={busy}
+        <Input type="number" min="1" step="1" value={fileBytes} required disabled={busy}
           aria-describedby="settings-file-limit-help"
           onChange={event => { setFileBytes(event.target.value); setSaved(false); }}/>
         <small id="settings-file-limit-help" className="muted">{t('1 MiB = 1,048,576 bytes.', '1 МиБ = 1 048 576 байт.')}</small>
@@ -526,9 +549,9 @@ function Preferences({ settings, onSettings, onChanged }: {
     </div>
     {error && <p className="error" role="alert">{errorMessage(error)}</p>}
     <div className="workspace-admin-actions">
-      <button className="btn primary" type="submit" disabled={!valid || !changed || busy}>
+      <Button type="submit" disabled={!valid || !changed || busy}>
         {busy ? t('Saving…', 'Сохранение…') : t('Save settings', 'Сохранить настройки')}
-      </button>
+      </Button>
       {saved && <span className="workspace-admin-status" data-tone="success" role="status">{t('Settings saved', 'Настройки сохранены')}</span>}
     </div>
   </form>;
@@ -550,9 +573,9 @@ export default function Settings({ projects, agents, onChanged }: Props) {
     return () => { cancelled = true; };
   }, [loadAttempt]);
 
-  return <section className="workspace-admin workspace-admin-settings" aria-label={t('Settings', 'Настройки')}>
+  return <section className="workspace-admin" aria-label={t('Settings', 'Настройки')}>
     <Appearance/>
-    <section className="panel workspace-admin-card" aria-labelledby="settings-agents">
+    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-agents">
       <div className="workspace-admin-section-heading">
         <p className="workspace-admin-eyebrow">{t('Project access', 'Доступ к проектам')}</p>
         <h2 id="settings-agents">{t('Agents', 'Агенты')}</h2>
@@ -568,7 +591,7 @@ export default function Settings({ projects, agents, onChanged }: Props) {
     </section>
     <Security agents={agents} authEnabled={settings?.auth_enabled} onChanged={onChanged}
       onAuthChanged={auth_enabled => setSettings(previous => previous && { ...previous, auth_enabled })}/>
-    <section className="panel workspace-admin-card" aria-labelledby="settings-preferences">
+    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-preferences">
       <div className="workspace-admin-section-heading">
         <p className="workspace-admin-eyebrow">{t('Installation settings', 'Параметры установки')}</p>
         <h2 id="settings-preferences">{t('Dates and attachments', 'Даты и вложения')}</h2>
@@ -577,7 +600,7 @@ export default function Settings({ projects, agents, onChanged }: Props) {
       </div>
       {error && <div className="workspace-admin-list-heading">
         <p className="error" role="alert">{errorMessage(error)}</p>
-        <button className="btn" type="button" onClick={() => { setError(null); setLoadAttempt(loadAttempt + 1); }}>{t('Retry loading settings', 'Повторить загрузку настроек')}</button>
+        <Button variant="outline" onClick={() => { setError(null); setLoadAttempt(loadAttempt + 1); }}>{t('Retry loading settings', 'Повторить загрузку настроек')}</Button>
       </div>}
       {!settings && !error && <p className="muted" role="status">{t('Loading settings…', 'Загрузка настроек…')}</p>}
       {settings && <Preferences settings={settings} onChanged={onChanged}
