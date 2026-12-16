@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
 import { test } from './russian.js';
-import { asAgent, openCard, type Task } from './tracker.js';
+import { asAgent, expectCurrentProject, openCard, operation, type Task } from './tracker.js';
 
 type InboxEvent = { id: string; kind: string; task_id: string; ack_at: string | null; file_ids: string[] };
 type TaskDetails = { task: Task & { description: string }; files: { id: string; name: string }[] };
 
-test('browser and MCP complete one task without losing files, comments or transition history', async ({ page, baseURL }) => {
+test('browser and MCP complete one task without losing files, comments or transition history', async ({ page, request, baseURL }) => {
   const url = baseURL!;
   const suffix = randomUUID().slice(0, 8);
   const projectName = `Поставка ${suffix}`;
@@ -24,9 +24,9 @@ test('browser and MCP complete one task without losing files, comments or transi
   const projectForm = page.getByRole('dialog');
   await projectForm.getByLabel('Название проекта').fill(projectName);
   await projectForm.getByRole('button', { name: 'Создать проект' }).click();
-  const picker = page.getByRole('combobox', { name: /текущий проект/i });
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
-  const projectId = await picker.inputValue();
+  await expectCurrentProject(page, projectName);
+  const { items: projects } = await operation<{ items: { id: string; name: string }[] }>(request, url, 'projects_list', {});
+  const projectId = projects.find(project => project.name === projectName)!.id;
 
   await page.getByRole('link', { name: 'Настройки', exact: true }).click();
   await page.getByLabel('Имя агента').fill(agentName);
@@ -81,7 +81,8 @@ test('browser and MCP complete one task without losing files, comments or transi
     await mcp.call('task_move', { ...scope, expected_version: working.version, status: 'review' });
   });
 
-  await page.getByRole('button', { name: 'Обновить пространство' }).click();
+  await page.getByRole('button', { name: /Личная учётная запись/ }).click();
+  await page.getByRole('menuitem', { name: 'Обновить пространство' }).click();
   await expect(page.getByRole('region', { name: 'На проверке', exact: true }).getByRole('button', { name: title })).toBeVisible();
   const reopened = await openCard(page, title);
   await reopened.getByRole('tab', { name: 'Обсуждение и файлы' }).click();

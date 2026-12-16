@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { test } from './russian.js';
-import { createProject, createTask, openBoard } from './tracker.js';
+import { createProject, createTask, expectCurrentProject, openBoard } from './tracker.js';
 
 test('project menu supports keyboard dismissal, rename, archive and restore', async ({ page, request, baseURL }) => {
   const project = await createProject(request, baseURL!, 'Действия проекта');
@@ -13,10 +13,10 @@ test('project menu supports keyboard dismissal, rename, archive and restore', as
   const row = (group: typeof active, name: string) => group.getByRole('article').filter({
     has: page.getByRole('link', { name, exact: true }),
   });
-  const menu = (name: string) => row(active, name).locator('summary');
+  const menu = (name: string) => row(active, name).getByRole('button', { name: `Действия проекта «${name}»` });
 
   const actions = menu(project.name);
-  const rename = row(active, project.name).getByRole('button', { name: 'Переименовать' });
+  const rename = page.getByRole('menuitem', { name: 'Переименовать' });
   await expect(actions).toHaveAccessibleName(`Действия проекта «${project.name}»`);
   await expect(rename).toBeHidden();
   await actions.press('Enter');
@@ -34,10 +34,10 @@ test('project menu supports keyboard dismissal, rename, archive and restore', as
   await renameDialog.getByRole('button', { name: 'Сохранить' }).click();
   await expect(row(active, renamed)).toBeVisible();
   await expect(row(active, project.name)).toHaveCount(0);
-  await expect(page.getByRole('combobox', { name: 'Текущий проект' })).toHaveValue(project.id);
+  await expectCurrentProject(page, renamed);
 
   await menu(renamed).click();
-  await row(active, renamed).getByRole('button', { name: 'Архивировать' }).click();
+  await page.getByRole('menuitem', { name: 'Архивировать' }).click();
   await page.getByRole('dialog', { name: 'Архивировать проект' })
     .getByRole('button', { name: 'Архивировать' }).click();
   await expect(row(active, renamed)).toHaveCount(0);

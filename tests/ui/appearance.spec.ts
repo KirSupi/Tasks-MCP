@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { russianStorage, test } from './russian.js';
-import { createProject, createTask, openBoard, openCard } from './tracker.js';
+import { createProject, createTask, expectCurrentProject, navigateWorkspace, openBoard, openCard, selectProject } from './tracker.js';
 
 const defaults = { theme: 'system', style: 'standard', density: 'comfortable', accent: 'vermilion' } as const;
 const customized = { theme: 'dark', style: 'minimal', density: 'compact', accent: 'blue' } as const;
@@ -13,7 +13,10 @@ async function expectAppearance(page: Page, settings: Partial<Record<keyof typeo
 }
 
 async function openAppearance(page: Page) {
-  await page.getByRole('link', { name: 'Настройки', exact: true }).click();
+  const ready = page.getByRole('link', { name: 'Настройки', exact: true })
+    .or(page.getByRole('button', { name: 'Открыть навигацию' }));
+  await expect(ready).toBeVisible();
+  await navigateWorkspace(page, 'Настройки');
   const appearance = page.getByRole('region', { name: 'Внешний вид', exact: true });
   await expect(appearance).toBeVisible();
   return appearance;
@@ -112,7 +115,7 @@ test('all four appearance choices survive reload and project switching within on
   await expect(choice(appearance, 'Стиль', 'Минимальный')).toBeChecked();
   await expect(density(appearance)).toHaveValue('compact');
   await expect(choice(appearance, 'Цвет акцента', 'Синий')).toBeChecked();
-  await page.getByRole('combobox', { name: 'Текущий проект' }).selectOption(secondProject.id);
+  await selectProject(page, secondProject.name);
   await page.getByRole('link', { name: 'Доска', exact: true }).click();
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expect(board.getByRole('heading', { name: secondProject.name })).toBeVisible();
@@ -134,13 +137,12 @@ test('reset restores the appearance defaults and keeps the selected project', as
   const appearance = await openAppearance(page);
   await customize(appearance);
   await expectAppearance(page, customized);
-  const projectPicker = page.getByRole('combobox', { name: 'Текущий проект', exact: true });
-  await expect(projectPicker).toHaveValue(project.id);
+  await expectCurrentProject(page, project.name);
 
   await appearance.getByRole('button', { name: 'Сбросить оформление', exact: true }).click();
   await expect(appearance.getByRole('status')).toHaveText('Оформление сброшено.');
   await expectAppearance(page, defaults);
-  await expect(projectPicker).toHaveValue(project.id);
+  await expectCurrentProject(page, project.name);
   await page.reload();
   await expectAppearance(page, defaults);
   await expect(choice(appearance, 'Тема', 'Системная')).toBeChecked();
@@ -230,7 +232,7 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await expect(densityControl).toHaveValue('compact');
   await expectNoHorizontalOverflow(page);
 
-  await page.getByRole('link', { name: 'Доска', exact: true }).click();
+  await navigateWorkspace(page, 'Доска');
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expectReadableAtNarrowWidth(board.getByRole('button', { name: title, exact: true }));
   await expectNoHorizontalOverflow(page);
@@ -245,11 +247,16 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await densityControl.selectOption('comfortable');
   await choice(appearance, 'Цвет акцента', 'Бирюзовый').check();
   await expectAppearance(page, { ...customized, density: 'comfortable', accent: 'teal' });
-  await page.getByRole('link', { name: 'Доска', exact: true }).click();
-  const toggle = board.getByRole('button', { name: 'Показывать исполнителей' });
-  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await navigateWorkspace(page, 'Доска');
+  const display = board.getByRole('button', { name: 'Вид', exact: true });
+  await expect(display).toBeInViewport({ ratio: 1 });
+  await display.click();
+  const toggle = page.getByRole('menuitemcheckbox', { name: 'Показывать исполнителей' });
   await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await expect(board.getByRole('combobox', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await display.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await board.getByRole('button', { name: 'Фильтр', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Исполнитель', exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });

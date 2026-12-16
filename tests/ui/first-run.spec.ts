@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { test as russianTest } from './russian.js';
+import { expectCurrentProject, openNavigation } from './tracker.js';
 
 // The English check must see the empty tracker before the Russian flow creates a project.
 test.describe.configure({ mode: 'default' });
@@ -35,9 +36,11 @@ russianTest('first run creates a project and populates its board at mobile width
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/');
   const onboarding = page.getByRole('region', { name: 'Создайте первый проект' });
-  const picker = page.getByRole('combobox', { name: 'Текущий проект' });
+  const picker = page.getByRole('button', { name: 'Текущий проект' });
   await expect(onboarding).toBeVisible();
+  await openNavigation(page);
   await expect(picker).toBeDisabled();
+  await page.getByRole('button', { name: 'Закрыть навигацию' }).click();
   await expect(page.getByRole('region', { name: 'Канбан-доска' })).toHaveCount(0);
   const createProject = onboarding.getByRole('button', { name: 'Создать проект' });
   await expect(createProject).toBeDisabled();
@@ -48,7 +51,7 @@ russianTest('first run creates a project and populates its board at mobile width
   await createProject.click();
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expect(board.getByRole('heading', { name: projectName })).toBeVisible();
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
+  await expectCurrentProject(page, projectName);
   await expect(onboarding).toHaveCount(0);
   await expect(board.getByRole('heading', { name: 'Задач пока нет' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
@@ -67,7 +70,8 @@ russianTest('first run creates a project and populates its board at mobile width
   await expectNoHorizontalOverflow(page);
 
   await page.reload();
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
+  await expect(page.getByRole('button', { name: 'Открыть навигацию' })).toBeVisible();
+  await expectCurrentProject(page, projectName);
   await expect(todo.getByRole('button', { name: title, exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });

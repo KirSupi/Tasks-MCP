@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { test } from './russian.js';
+import { navigateWorkspace } from './tracker.js';
 
 const skills = [
   { heading: 'Start a session', example: 'identity_get({})' },
@@ -11,7 +12,7 @@ for (const { heading, example } of skills) {
   test(`Help renders "${heading}" in English at mobile width`, async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/');
-    await page.getByRole('link', { name: 'Помощь и скиллы', exact: true }).click();
+    await navigateWorkspace(page, 'Помощь и скиллы');
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
 
     const skillsRegion = page.getByRole('region', { name: 'Встроенные скиллы', exact: true });

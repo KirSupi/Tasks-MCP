@@ -1,27 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { ArrowRight, BookOpen, ChevronsUpDown, CircleHelp, Columns2, Ellipsis, Folder, Inbox as InboxIcon, LogOut, Moon, PanelLeft, Plus, RefreshCw, Settings as SettingsIcon, Sun, X } from "lucide-react";
 import Markdown from "react-markdown";
 import Board from "./Board.js";
 import { ChangeTargetContext, type ChangeTarget } from "./ChangeTarget.js";
+import { Button } from "./components/ui/button.js";
+import { Dialog, DialogContent, DialogTitle } from "./components/ui/dialog.js";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu.js";
+import { Input } from "./components/ui/input.js";
+import { ProjectMark } from "./components/ui/project-mark.js";
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./components/ui/sheet.js";
 import Inbox from "./Inbox.js";
 import Settings from "./Settings.js";
 import TaskCard from "./TaskCard.js";
 import { api, ApiError, authStatus, onSessionExpired, sessionLogin, sessionLogout, setTimezone, uuid } from "./api.js";
 import type { Agent, Project } from "./api.js";
 import { t, useLanguage } from "./i18n.js";
+import { setWorkspaceTheme } from "./lib/appearance.js";
 
 const icons = {
-  board: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16m6-16v16" /></>,
-  inbox: <><path d="M3 13 6.6 5h10.8l3.6 8v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M3 13h5l2 3h4l2-3h5" /></>,
-  projects: <><path d="M3 8V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Z" /><path d="M3 9h18" /></>,
-  settings: <><path d="M4 7h16M4 12h16M4 17h16" /><path d="M8 5v4m8 1v4m-5 1v4" /></>,
-  help: <><path d="M12 6a8 8 0 0 0-8-2v14a8 8 0 0 1 8 2 8 8 0 0 1 8-2V4a8 8 0 0 0-8 2Zm0 0v14" /></>,
-  add: <path d="M12 5v14M5 12h14" />,
-  logout: <path d="M10 4H5v16h5m4-12 4 4-4 4m-5-4h9" />,
-  refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 8a7 7 0 0 1 11.6-2L20 9m-16 6 2.9 3A7 7 0 0 0 18.5 16" /></>,
-  arrow: <path d="M5 12h14m-6-6 6 6-6 6" />,
-  close: <path d="m6 6 12 12M18 6 6 18" />,
-  more: <path d="M5 12h.01m6.99 0h.01m6.99 0h.01" strokeWidth="3" />,
+  board: Columns2, inbox: InboxIcon, projects: Folder, settings: SettingsIcon,
+  help: BookOpen, add: Plus, refresh: RefreshCw, arrow: ArrowRight,
 };
 type IconName = keyof typeof icons;
 type Page = "board" | "inbox" | "projects" | "settings" | "help";
@@ -37,9 +36,6 @@ const pageLabels: Record<Page, readonly [string, string]> = {
   settings: ["Settings", "Настройки"],
   help: ["Help and skills", "Помощь и скиллы"],
 };
-const navGroups: Page[][] = [["board", "inbox"], ["projects", "settings", "help"]];
-const brandUrl = new URL("./brand.svg", import.meta.url).href;
-
 function readPage(): Page {
   const hash = window.location.hash.slice(1);
   if (hash.startsWith("help/")) return "help";
@@ -51,13 +47,21 @@ function errorMessage(error: unknown) {
 }
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">{icons[name]}</svg>;
+  const Glyph = icons[name];
+  return <Glyph aria-hidden="true" size={size} strokeWidth={1.75} />;
+}
+
+function BrandMark() {
+  return <span className="shell-brand-mark" aria-hidden="true">
+    <svg width="19" height="19" viewBox="0 0 18 18" fill="currentColor">
+      <path d="M3 8.5 8.5 3H15l-5.5 5.5H3ZM3 15.5 8.5 10H15l-5.5 5.5H3Z" />
+    </svg>
+  </span>;
 }
 
 function Brand() {
   return <div className="shell-brand">
-    <img src={brandUrl} width="27" height="27" alt="" />
+    <BrandMark />
     <strong>Tasks <span>MCP</span></strong>
   </div>;
 }
@@ -117,9 +121,9 @@ function FirstProject({ onCreated }: { onCreated: (project: Project) => void }) 
     <form className="shell-first-form" onSubmit={submit}>
       <label htmlFor="first-project-name">{t("Project name", "Название проекта")}</label>
       <div className="shell-first-input">
-        <input id="first-project-name" className="field" value={name} placeholder={t("For example, Website update", "Например, Обновление сайта")}
+        <Input id="first-project-name" value={name} placeholder={t("For example, Website update", "Например, Обновление сайта")}
           maxLength={200} required disabled={busy} onChange={event => setName(event.target.value)} />
-        <button className="btn primary" disabled={busy || !name.trim()}>{busy ? t("Creating…", "Создаём…") : t("Create project", "Создать проект")}</button>
+        <Button type="submit" disabled={busy || !name.trim()}>{busy ? t("Creating…", "Создаём…") : t("Create project", "Создать проект")}</Button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
@@ -130,7 +134,7 @@ function FirstProject({ onCreated }: { onCreated: (project: Project) => void }) 
 function ProjectDialog({ editor, onClose, onSaved }: {
   editor: ProjectEditor; onClose: () => void; onSaved: (project: Project) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const origin = useRef(document.activeElement);
   const request = useRef<{ name: string; id: string } | null>(null);
   const [name, setName] = useState(editor.action === "rename" ? editor.project.name : "");
   const [busy, setBusy] = useState(false);
@@ -142,12 +146,6 @@ function ProjectDialog({ editor, onClose, onSaved }: {
     archive: t("Archive project", "Архивировать проект"),
     restore: t("Restore project", "Восстановить проект"),
   }[editor.action];
-
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
-  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -172,15 +170,21 @@ function ProjectDialog({ editor, onClose, onSaved }: {
     }
   }
 
-  return <dialog className="dialog shell-project-dialog" ref={ref} aria-labelledby="project-dialog-title"
-    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+    <DialogContent className="shell-project-dialog" aria-describedby={undefined}
+      onPointerDownOutside={event => event.preventDefault()}
+      onCloseAutoFocus={event => {
+        event.preventDefault();
+        if (origin.current instanceof HTMLElement && origin.current.isConnected) origin.current.focus();
+        else document.getElementById("main-content")?.focus();
+      }}>
     <form className="stack" onSubmit={submit}>
       <div className="row shell-spread">
-        <h2 id="project-dialog-title">{title}</h2>
-        <button type="button" className="btn shell-icon-btn" title={t("Close", "Закрыть")} aria-label={t("Close", "Закрыть")} disabled={busy} onClick={onClose}><Icon name="close" /></button>
+        <DialogTitle>{title}</DialogTitle>
+        <Button variant="ghost" size="icon" title={t("Close", "Закрыть")} aria-label={t("Close", "Закрыть")} disabled={busy} onClick={onClose}><X aria-hidden="true" /></Button>
       </div>
       {editingName ? <label className="stack shell-label">{t("Project name", "Название проекта")}
-        <input className="field" value={name} onChange={event => setName(event.target.value)} placeholder={t("For example, Website redesign", "Например, Редизайн сайта")} maxLength={200} required autoFocus />
+        <Input value={name} onChange={event => setName(event.target.value)} placeholder={t("For example, Website redesign", "Например, Редизайн сайта")} maxLength={200} required autoFocus />
       </label> : <p className="muted">
         {editor.action === "archive"
           ? t(`“${editor.project.name}” will remain available in read-only mode. You can restore it from the archive.`,
@@ -189,16 +193,17 @@ function ProjectDialog({ editor, onClose, onSaved }: {
       </p>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row shell-dialog-actions">
-        <button type="button" className="btn" disabled={busy} onClick={onClose}>{t("Cancel", "Отмена")}</button>
-        <button className={`btn ${editor.action === "archive" ? "danger" : "primary"}`} disabled={busy || (editingName && !name.trim())}>
+        <Button variant="outline" disabled={busy} onClick={onClose}>{t("Cancel", "Отмена")}</Button>
+        <Button type="submit" variant={editor.action === "archive" ? "destructive" : "default"} disabled={busy || (editingName && !name.trim())}>
           {busy ? t("Saving…", "Сохраняем…") : {
             create: t("Create project", "Создать проект"), rename: t("Save", "Сохранить"),
             archive: t("Archive", "Архивировать"), restore: t("Restore", "Восстановить"),
           }[editor.action]}
-        </button>
+        </Button>
       </div>
     </form>
-  </dialog>;
+    </DialogContent>
+  </Dialog>;
 }
 
 function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
@@ -217,31 +222,8 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
           {project.archived && <span className="muted">{t("Read-only", "Только чтение")}</span>}
           {!project.archived && project.id === selectedId && <span className="muted">{t("Current project", "Текущий проект")}</span>}
         </div>
-        {project.archived ? <button className="btn" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</button> :
-          <details className="shell-project-menu"
-            onBlur={event => {
-              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-            }}
-            onKeyDown={event => {
-              if (event.key !== "Escape" || !event.currentTarget.open) return;
-              event.preventDefault();
-              event.currentTarget.open = false;
-              event.currentTarget.querySelector("summary")?.focus();
-            }}>
-            <summary className="btn shell-icon-btn" aria-label={t(`Actions for project “${project.name}”`, `Действия проекта «${project.name}»`)} title={t("Project actions", "Действия проекта")}>
-              <Icon name="more" size={17} />
-            </summary>
-            <div className="shell-project-menu-items">
-              {(["rename", "archive"] as const).map(action => <button type="button" key={action} onClick={event => {
-                const menu = event.currentTarget.closest("details");
-                if (menu) {
-                  menu.open = false;
-                  menu.querySelector("summary")?.focus();
-                }
-                onEdit({ action, project });
-              }}>{action === "rename" ? t("Rename", "Переименовать") : t("Archive", "Архивировать")}</button>)}
-            </div>
-          </details>}
+        {project.archived ? <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</Button> :
+          <ProjectActions project={project} onEdit={onEdit} />}
       </article>)}
     </section>;
   }
@@ -250,6 +232,31 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
     {renderGroup(active, t("Active", "Активные"), t("Create a project to get started.", "Создайте проект, чтобы начать работу."))}
     {renderGroup(archived, t("Archive", "Архив"), t("There are no archived projects yet.", "В архиве пока нет проектов."))}
   </div>;
+}
+
+function ProjectActions({ project, onEdit }: { project: Project; onEdit: (editor: ProjectEditor) => void }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const selected = useRef<"rename" | "archive" | null>(null);
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <Button ref={trigger} variant="ghost" size="icon"
+        aria-label={t(`Actions for project “${project.name}”`, `Действия проекта «${project.name}»`)}
+        title={t("Project actions", "Действия проекта")}>
+        <Ellipsis aria-hidden="true" />
+      </Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end" onCloseAutoFocus={event => {
+      const action = selected.current;
+      if (!action) return;
+      selected.current = null;
+      event.preventDefault();
+      trigger.current?.focus();
+      onEdit({ action, project });
+    }}>
+      <DropdownMenuItem onSelect={() => { selected.current = "rename"; }}>{t("Rename", "Переименовать")}</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => { selected.current = "archive"; }}>{t("Archive", "Архивировать")}</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }
 
 type SkillInfo = { name: string; version: string; summary: string };
@@ -398,11 +405,11 @@ function Gate({ startup, message, onLogin, onRetry }: {
         <h1>{t("Sign in to Tasks MCP", "Вход в Tasks MCP")}</h1>
         <p className="muted">{t("Enter the administrator key to open the workspace.", "Введите ключ администратора, чтобы открыть рабочее пространство.")}</p>
         <label className="stack shell-label">{t("Administrator key", "Ключ администратора")}
-          <input className="field" type="password" autoComplete="current-password" value={key}
+          <Input type="password" autoComplete="current-password" value={key}
             onChange={event => setKey(event.target.value)} placeholder={t("Enter key", "Введите ключ")} required autoFocus />
         </label>
         {(error || message) && <p className="error" role="alert">{error || message}</p>}
-        <button className="btn primary" disabled={busy || !key.trim()}>{busy ? t("Signing in…", "Входим…") : t("Sign in", "Войти")}</button>
+        <Button type="submit" disabled={busy || !key.trim()}>{busy ? t("Signing in…", "Входим…") : t("Sign in", "Войти")}</Button>
       </form> : startup === "failed" ? <>
         <h1>{t("Could not open the workspace", "Не удалось открыть пространство")}</h1>
         <p className="error" role="alert">{message}</p>
@@ -410,6 +417,32 @@ function Gate({ startup, message, onLogin, onRetry }: {
       </> : <p className="muted" role="status">{t("Connecting to the workspace…", "Подключаем рабочее пространство…")}</p>}
     </div>
   </main>;
+}
+
+function ThemeButton() {
+  function isDark() {
+    const theme = document.documentElement.dataset.theme;
+    return theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  }
+  const [dark, setDark] = useState(isDark);
+
+  useEffect(() => {
+    const scheme = matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setDark(isDark());
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    scheme.addEventListener("change", sync);
+    return () => {
+      observer.disconnect();
+      scheme.removeEventListener("change", sync);
+    };
+  }, []);
+
+  const label = dark ? t("Switch to light mode", "Включить светлую тему") : t("Switch to dark mode", "Включить тёмную тему");
+  return <Button variant="ghost" size="icon" title={label} aria-label={label}
+    onClick={() => setWorkspaceTheme(dark ? "light" : "dark")}>
+    {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+  </Button>;
 }
 
 export default function App() {
@@ -427,9 +460,21 @@ export default function App() {
   const [settingsRefresh, setSettingsRefresh] = useState(0);
   const [updating, setUpdating] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 780px)").matches);
   const loadVersion = useRef(0);
   const editorOpen = useRef(false);
   const projectDialogGeneration = useRef(0);
+
+  useEffect(() => {
+    const query = matchMedia("(max-width: 780px)");
+    function sync() {
+      setNarrow(query.matches);
+      if (!query.matches) setNavOpen(false);
+    }
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -499,7 +544,7 @@ export default function App() {
   useEffect(() => {
     void reload();
     const unsubscribe = onSessionExpired(() => { void reload(true); });
-    const navigate = () => { setPage(readPage()); setTask(null); };
+    const navigate = () => { setPage(readPage()); setTask(null); setNavOpen(false); };
     window.addEventListener("hashchange", navigate);
     return () => {
       loadVersion.current++;
@@ -509,6 +554,7 @@ export default function App() {
   }, [reload]);
 
   function navigate(next: Page) {
+    setNavOpen(false);
     setPage(next);
     setTask(null);
     window.location.hash = next;
@@ -555,6 +601,9 @@ export default function App() {
 
   const { identity, projects, agents } = workspace;
   const project = projects.find(item => item.id === projectId) ?? null;
+  const activeProjects = projects.filter(item => !item.archived);
+  const archivedProjects = projects.filter(item => item.archived);
+  const alternateMark = (item: Project) => item.id !== projectId;
   const projectScreen = page === "board" || page === "inbox";
   const firstRun = projectScreen && !project;
   const openTask = (id: string | null, target?: ChangeTarget, requestedTransition?: "review") => {
@@ -567,53 +616,130 @@ export default function App() {
     onOpen={id => { selectProject(id); navigate("board"); }} onEdit={editProject} />;
   else if (!project) content = <FirstProject onCreated={created => savedProject(created, true)} />;
   else if (page === "inbox") content = <Inbox key={project.id} project={project} agents={agents} onOpen={openTask} />;
-  else content = <Board key={project.id} project={project} agents={agents} refresh={refresh}
+  else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents} refresh={refresh}
     getProjectDialogGeneration={() => projectDialogGeneration.current}
     onOpen={(id, requestedTransition) => openTask(id, undefined, requestedTransition)}
     onCreate={() => { if (!project.archived) openTask(null); }} />;
 
-  return <div className="shell">
+  function navLink(destination: Page) {
+    return <a className="shell-nav-item" href={`#${destination}`} aria-current={page === destination ? "page" : undefined}
+      onClick={() => setNavOpen(false)}>
+      <Icon name={destination} size={16} /><span>{t(...pageLabels[destination])}</span>
+    </a>;
+  }
+
+  function addProject() {
+    setNavOpen(false);
+    editProject({ action: "create" });
+  }
+
+  const navigation = <>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" className="shell-workspace" aria-label={t("Current project", "Текущий проект")} disabled={!projects.length}>
+          <BrandMark /><span className="shell-nav-copy"><strong>Tasks</strong>
+            <small>{t("Personal workspace", "Личное пространство")}</small></span>
+          <ChevronsUpDown aria-hidden="true" size={16} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="shell-workspace-menu">
+        <DropdownMenuRadioGroup value={projectId ?? ""} onValueChange={id => { selectProject(id); setNavOpen(false); }}>
+          {activeProjects.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
+            <ProjectMark alternate={alternateMark(item)} /><span className="shell-menu-name">{item.name}</span>
+          </DropdownMenuRadioItem>)}
+          {!!archivedProjects.length && <>
+            <DropdownMenuLabel>{t("Archive", "Архив")}</DropdownMenuLabel>
+            {archivedProjects.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
+              <ProjectMark alternate={alternateMark(item)} /><span className="shell-menu-name">{item.name}</span>
+            </DropdownMenuRadioItem>)}
+          </>}
+        </DropdownMenuRadioGroup>
+        {!!projects.length && <DropdownMenuSeparator />}
+        <DropdownMenuItem onSelect={addProject}><Plus aria-hidden="true" /> {t("New project", "Новый проект")}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+
+    <nav aria-label={t("Workspace navigation", "Навигация пространства")}>
+      <p className="shell-nav-label">{t("Workspace", "Пространство")}</p>
+      {navLink("board")}
+      {navLink("inbox")}
+    </nav>
+    <div className="shell-nav-divider" />
+    <nav className="shell-project-nav" aria-label={t("Projects", "Проекты")}>
+      <div className="shell-project-nav-heading">
+        <a href="#projects" aria-current={page === "projects" ? "page" : undefined}
+          onClick={() => setNavOpen(false)}>{t("Projects", "Проекты")}</a>
+        <Button variant="ghost" size="icon" aria-label={t("Add project", "Добавить проект")}
+          title={t("Add project", "Добавить проект")} onClick={addProject}><Plus aria-hidden="true" /></Button>
+      </div>
+      <div className="shell-project-links">
+        {activeProjects.map(item => <button key={item.id} type="button" className="shell-nav-item" title={item.name}
+          aria-pressed={item.id === projectId} onClick={() => { selectProject(item.id); navigate("board"); }}>
+          <ProjectMark alternate={alternateMark(item)} /><span>{item.name}</span>
+        </button>)}
+      </div>
+    </nav>
+    <div className="shell-bottom">
+      <nav aria-label={t("Workspace tools", "Инструменты пространства")}>
+        <a className="shell-nav-item" href="#help" aria-current={page === "help" ? "page" : undefined}
+          title={t(...pageLabels.help)} onClick={() => setNavOpen(false)}>
+          <CircleHelp aria-hidden="true" size={16} /><span>{t(...pageLabels.help)}</span>
+        </a>
+        {navLink("settings")}
+      </nav>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className="shell-account" title={identity.name}>
+            <span className="shell-avatar" aria-hidden="true">{identity.name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase()}</span>
+            <span className="shell-nav-copy"><strong>{identity.name}</strong>
+              <small>{t("Personal account", "Личная учётная запись")}</small></span>
+            <Ellipsis aria-hidden="true" size={16} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top" className="shell-workspace-menu">
+          <DropdownMenuItem disabled={updating || loggingOut} onSelect={async () => {
+            if (await reload(true) && page === "settings") setSettingsRefresh(value => value + 1);
+          }}><RefreshCw aria-hidden="true" /> {t("Refresh workspace", "Обновить пространство")}</DropdownMenuItem>
+          {identity.auth_enabled && <DropdownMenuItem disabled={loggingOut} onSelect={() => {
+            setNavOpen(false);
+            void logout();
+          }}><LogOut aria-hidden="true" /> {t("Sign out", "Выйти")}</DropdownMenuItem>}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  </>;
+
+  return <Sheet open={navOpen} onOpenChange={setNavOpen}><div className="shell" data-board={page === "board" && !firstRun}>
     <a className="shell-skip" href="#main-content" onClick={event => {
       event.preventDefault();
       document.getElementById("main-content")?.focus();
     }}>{t("Skip to content", "К содержимому")}</a>
-    <aside className="shell-sidebar">
-      <Brand />
-      <div className="shell-selector">
-        <div className="shell-selector-title">
-          <label htmlFor="shell-project-select">{t("Current project", "Текущий проект")}</label>
-          <button className="shell-side-add" type="button" title={t("Add project", "Добавить проект")} aria-label={t("Add project", "Добавить проект")}
-            onClick={() => editProject({ action: "create" })}><Icon name="add" size={16} /></button>
+    {!narrow ? <aside className="shell-sidebar">{navigation}</aside> :
+      <SheetContent side="left" className="shell-sidebar shell-drawer" aria-describedby={undefined}>
+        <SheetTitle className="shell-sr-only">{t("Workspace navigation", "Навигация пространства")}</SheetTitle>
+        <SheetClose asChild>
+          <Button variant="ghost" size="icon" className="shell-drawer-close"
+            aria-label={t("Close navigation", "Закрыть навигацию")}><X aria-hidden="true" /></Button>
+        </SheetClose>
+        {navigation}
+      </SheetContent>}
+    <div className="shell-content">
+      <header className="shell-topbar">
+        <div className="shell-crumbs">
+          {narrow && <SheetTrigger asChild>
+            <Button variant="ghost" size="icon" className="shell-mobile-menu"
+              title={t("Open navigation", "Открыть навигацию")} aria-label={t("Open navigation", "Открыть навигацию")}>
+              <PanelLeft aria-hidden="true" />
+            </Button>
+          </SheetTrigger>}
+          {narrow && page === "board" ? <strong>Tasks</strong> : project ? <>
+            <span className="shell-crumb-parent">{t("Projects", "Проекты")}</span><span className="shell-crumb-parent" aria-hidden="true">/</span>
+            <ProjectMark alternate={alternateMark(project)} /><strong title={project.name}>{project.name}</strong>
+          </> : <strong>{t("Workspace", "Пространство")}</strong>}
         </div>
-        <select id="shell-project-select" className="field" value={project?.id ?? ""} disabled={!projects.length}
-          onChange={event => selectProject(event.target.value)}>
-          {!projects.length && <option value="">{t("No projects", "Нет проектов")}</option>}
-          {projects.some(item => !item.archived) && <optgroup label={t("Active", "Активные")}>
-            {projects.filter(item => !item.archived).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </optgroup>}
-          {projects.some(item => item.archived) && <optgroup label={t("Archive", "Архив")}>
-            {projects.filter(item => item.archived).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </optgroup>}
-        </select>
-      </div>
-      <nav className="shell-nav" aria-label={t("Main navigation", "Основная навигация")}>
-        {navGroups.map(group => <div className="shell-nav-group" key={group[0]}>
-          {group.map(destination => <a key={destination} href={`#${destination}`} aria-current={page === destination ? "page" : undefined}>
-            <Icon name={destination} size={17} /><span>{t(...pageLabels[destination])}</span>
-          </a>)}
-        </div>)}
-      </nav>
-      <div className="shell-account">
-        <strong title={identity.name}>{identity.name}</strong>
-        <button className="shell-side-add" type="button" title={t("Refresh workspace", "Обновить пространство")} aria-label={t("Refresh workspace", "Обновить пространство")}
-          disabled={updating || loggingOut} onClick={async () => {
-            if (await reload(true) && page === "settings") setSettingsRefresh(value => value + 1);
-          }}><Icon name="refresh" size={16} /></button>
-        {identity.auth_enabled && <button className="shell-side-add" title={t("Sign out", "Выйти")} aria-label={t("Sign out", "Выйти")}
-          disabled={loggingOut} onClick={() => { void logout(); }}><Icon name="logout" size={17} /></button>}
-      </div>
-    </aside>
-    <main className={`shell-main${firstRun ? " shell-main-first" : ""}`} id="main-content" tabIndex={-1}>
+        {page !== "settings" && <ThemeButton />}
+      </header>
+      <main className={`shell-main${firstRun ? " shell-main-first" : ""}`} id="main-content" tabIndex={-1}>
       {page !== "board" && !firstRun && <header className="shell-heading">
         <h1>{t(...pageLabels[page])}</h1>
         {page === "inbox" && project && <span className="muted shell-heading-context">{project.name}</span>}
@@ -623,7 +749,8 @@ export default function App() {
       </header>}
       {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
       {content}
-    </main>
+      </main>
+    </div>
     {editor && <ProjectDialog editor={editor} onClose={() => editProject(null)}
       onSaved={saved => savedProject(saved, editor.action === "create")} />}
     {!editor && task && project && task.projectId === project.id && <ChangeTargetContext.Provider value={task.target ?? null}>
@@ -631,5 +758,5 @@ export default function App() {
         taskId={task.id} requestedTransition={task.requestedTransition}
         onClose={() => setTask(null)} onChanged={() => setRefresh(value => value + 1)} />
     </ChangeTargetContext.Provider>}
-  </div>;
+  </div></Sheet>;
 }
