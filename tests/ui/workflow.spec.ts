@@ -49,9 +49,13 @@ test('browser and MCP complete one task without losing files, comments or transi
   await create.getByRole('button', { name: 'Создать задачу' }).click();
   const card = page.getByRole('dialog', { name: title });
   const files = card.getByRole('region', { name: 'Файлы задачи' });
-  await files.getByLabel('Добавить файлы к задаче').setInputFiles({
+  const taskChooser = page.waitForEvent('filechooser');
+  await files.getByRole('button', { name: 'Выбрать файлы', exact: true }).press('Enter');
+  await (await taskChooser).setFiles({
     name: 'source.bin', mimeType: 'application/octet-stream', buffer: source,
   });
+  await expect(files.getByRole('status').filter({ hasText: 'Выбрано файлов: 1' })).toBeVisible();
+  await expect(files.getByRole('button', { name: 'Убрать source.bin' })).toBeVisible();
   await files.getByRole('button', { name: 'Прикрепить к задаче' }).click();
   const download = page.waitForEvent('download');
   await files.getByRole('button', { name: 'Скачать source.bin' }).click();
@@ -89,9 +93,13 @@ test('browser and MCP complete one task without losing files, comments or transi
   const discussion = reopened.getByRole('region', { name: 'Обсуждение' });
   await expect(discussion.getByText(result, { exact: true })).toBeVisible();
   await discussion.getByLabel('Комментарий', { exact: true }).fill(feedback);
-  await discussion.getByLabel('Файлы к комментарию').setInputFiles({
+  const commentChooser = page.waitForEvent('filechooser');
+  await discussion.getByRole('button', { name: 'Выбрать файлы', exact: true }).click();
+  await (await commentChooser).setFiles({
     name: 'example.bin', mimeType: 'application/octet-stream', buffer: example,
   });
+  await expect(discussion.getByRole('status').filter({ hasText: 'Выбрано файлов: 1' })).toBeVisible();
+  await expect(discussion.getByRole('button', { name: 'Убрать example.bin' })).toBeVisible();
   await discussion.getByRole('button', { name: 'Отправить комментарий' }).click();
   await expect(discussion.getByRole('button', { name: 'Скачать example.bin' })).toBeVisible();
 

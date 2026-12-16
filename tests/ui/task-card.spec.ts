@@ -2,6 +2,94 @@ import { expect } from '@playwright/test';
 import { test } from './russian.js';
 import { asAgent, createAgent, createProject, createTask, openBoard, openCard, operation, type Task, type Terms } from './tracker.js';
 
+test.describe('English task sheet', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('the mobile deadline fits beside priority and keeps the exact date and time', async ({ page, request, baseURL }) => {
+    const project = await createProject(request, baseURL!, 'Mobile deadlines');
+    const due = '2026-12-15T23:59:00.000Z';
+    const task = await createTask(request, baseURL!, project, 'Check the deadline', { due_at: due });
+    await page.setViewportSize({ width: 375, height: 740 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.getByRole('button', { name: 'Current project' }).click();
+    await page.getByRole('menuitemradio', { name: project.name }).click();
+    const card = await openCard(page, task.title);
+    const deadline = card.locator('time').filter({ hasText: /12\/15\/2026/ });
+    await expect(deadline).toHaveAttribute('datetime', due);
+    await expect(deadline).toHaveText('12/15/2026, 23:59');
+    const deadlineHeight = (await deadline.locator('..').boundingBox())!.height;
+    const priorityHeight = (await card.getByRole('definition').filter({ hasText: 'Normal' }).boundingBox())!.height;
+    expect(deadlineHeight).toBeLessThanOrEqual(priorityHeight);
+  });
+});
+
+test('the editor stays open while a comment attachment is uploading', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Вложение комментария');
+  const task = await createTask(request, baseURL!, project, 'Не закрывать во время отправки');
+  await openBoard(page, project);
+  const card = await openCard(page, task.title);
+  await card.getByRole('tab', { name: 'Обсуждение и файлы' }).click();
+  const discussion = card.getByRole('region', { name: 'Обсуждение' });
+  const body = 'Комментарий с вложением';
+  await discussion.getByRole('textbox', { name: 'Комментарий', exact: true }).fill(body);
+  await discussion.locator('input[type="file"]').setInputFiles({
+    name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Notes'),
+  });
+
+  let releaseUpload!: () => void;
+  const holdUpload = new Promise<void>(resolve => { releaseUpload = resolve; });
+  await page.route('**/api/v1/operations/file_upload', async route => {
+    await holdUpload;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    const upload = page.waitForRequest('**/api/v1/operations/file_upload');
+    await discussion.getByRole('button', { name: 'Отправить комментарий' }).click();
+    await upload;
+    await expect(card.getByRole('button', { name: 'Закрыть карточку' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Отказаться от изменений?' })).toBeHidden();
+    await expect(card).toBeVisible();
+    await page.evaluate(() => { location.hash = 'inbox'; });
+    await expect(page).not.toHaveURL(/#inbox$/);
+    await expect(card).toBeVisible();
+  } finally {
+    releaseUpload();
+  }
+  await expect(discussion.getByText(body, { exact: true })).toBeVisible();
+  await expect(discussion.getByRole('button', { name: 'Скачать notes.txt' })).toBeVisible();
+  await card.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await expect(card).toBeHidden();
+});
+
+test('saving or canceling an unrelated edit keeps the pending status change', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Ожидающий переход');
+  const task = await createTask(request, url, project, 'Отдельное сохранение статуса');
+  await openBoard(page, project);
+  const card = await openCard(page, task.title);
+  const status = card.getByRole('combobox', { name: 'Статус' });
+  await status.selectOption('in_progress');
+  await card.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  await card.getByRole('textbox', { name: 'Описание', exact: true }).fill('Сохранённое описание');
+  await card.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(status).toHaveValue('in_progress');
+  await card.getByRole('tab', { name: 'Условия и проверка' }).click();
+  await card.getByRole('button', { name: 'Редактировать условия' }).click();
+  await card.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await card.getByRole('tab', { name: 'Детали' }).click();
+  await expect(status).toHaveValue('in_progress');
+
+  const scope = { project_id: project.id, task_id: task.id };
+  const saved = await operation<{ task: Task }>(request, url, 'task_get', scope);
+  expect(saved.task.status).toBe('todo');
+  await card.getByRole('button', { name: 'Изменить статус' }).click();
+  await expect(card.getByText('Статус изменён.', { exact: true })).toBeVisible();
+  const moved = await operation<{ task: Task }>(request, url, 'task_get', scope);
+  expect(moved.task.status).toBe('in_progress');
+});
+
 test('closing dirty fields asks before discarding and returns focus on cancel', async ({ page, request, baseURL }) => {
   const project = await createProject(request, baseURL!, 'Черновик задачи');
   const task = await createTask(request, baseURL!, project, 'Черновик описания');

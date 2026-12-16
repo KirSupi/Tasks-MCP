@@ -466,6 +466,7 @@
 @media (max-width: 520px) {
   .task-card-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-card .ui-input { font-size: 16px; }
+  .task-card-due time { font-size: 12px; }
   .task-card-title-field .ui-input { font-size: 18px; }
   .task-card-create-hint { display: none; }
   .task-card-disclosure-toggle { grid-template-columns: minmax(0, 1fr) auto; }

@@ -20,15 +20,19 @@ type Reminder = {
 };
 type Page<T> = { items: T[]; next_cursor: string | null };
 type DraftReporter = (section: string, dirty: boolean) => void;
-type Props = {
+type PendingReporter = (delta: 1 | -1) => void;
+export type PanelChanges = {
+  onRefresh: () => void;
+  onDraftChange: DraftReporter;
+  onPendingChange: PendingReporter;
+};
+type Props = PanelChanges & {
   project: Project;
   agents: Agent[];
   task: Task & { created_by: Principal; created_at: string };
   files: FileInfo[];
-  onRefresh: () => void;
   showDetails: boolean;
   detailsVisited: boolean;
-  onDraftChange: DraftReporter;
 };
 type PendingFile = { key: string; requestId: string; file: File; uploaded?: FileInfo };
 
@@ -173,13 +177,14 @@ export function PageControls({ page, empty }: {
   </>;
 }
 
-export function usePanelAction() {
+export function usePanelAction(onPendingChange?: PendingReporter) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ cause: unknown }>();
   const pending = useRef(false);
   async function run(action: () => Promise<void>) {
     if (pending.current) return;
     pending.current = true;
+    onPendingChange?.(1);
     setBusy(true);
     setFailure(undefined);
     try { await action(); }
@@ -187,6 +192,7 @@ export function usePanelAction() {
     finally {
       pending.current = false;
       setBusy(false);
+      onPendingChange?.(-1);
     }
   }
   return { busy, error: failure ? errorText(failure.cause) : "", run };
@@ -276,21 +282,30 @@ function usePendingFiles() {
 }
 
 function FilePicker({ label, pending, busy }: { label: string; pending: ReturnType<typeof usePendingFiles>; busy: boolean }) {
-  return <>
-    <label className="task-panels-field">
-      <span>{label}</span>
-      <Input type="file" multiple disabled={busy} onChange={event => {
-        pending.add(event.currentTarget.files);
-        event.currentTarget.value = "";
-      }} />
-    </label>
-    {!!pending.drafts.length && <ul className="task-panels-list">
+  const input = useRef<HTMLInputElement>(null);
+  const labelId = useId();
+  const count = pending.drafts.length;
+  return <div className="task-panels-picker">
+    <span id={labelId}>{label}</span>
+    <input ref={input} type="file" hidden multiple disabled={busy} onChange={event => {
+      pending.add(event.currentTarget.files);
+      event.currentTarget.value = "";
+    }} />
+    <div className="task-panels-picker-actions">
+      <Button variant="outline" disabled={busy} aria-describedby={labelId} onClick={() => input.current?.click()}>
+        <Paperclip aria-hidden="true" />{t("Choose files", "Выбрать файлы")}
+      </Button>
+      <span className="muted" role="status">{count
+        ? t(`Selected files: ${count}`, `Выбрано файлов: ${count}`)
+        : t("No files selected", "Файлы не выбраны")}</span>
+    </div>
+    {count > 0 && <ul className="task-panels-list">
       {pending.drafts.map(({ key, file }) => <li key={key} className="task-panels-file">
         <span><strong>{file.name}</strong> <span className="muted">{bytes(file.size)}</span></span>
         <Button variant="outline" disabled={busy} aria-label={t(`Remove ${file.name}`, `Убрать ${file.name}`)} onClick={() => pending.remove(key)}>{t("Remove", "Убрать")}</Button>
       </li>)}
     </ul>}
-  </>;
+  </div>;
 }
 
 async function downloadFile(projectId: string, file: FileInfo) {
@@ -327,28 +342,24 @@ function FileRow({ file, projectId, label }: { file: FileInfo; projectId: string
   </li>;
 }
 
-export default function Collaboration({ project, agents, task, files, onRefresh, showDetails, detailsVisited, onDraftChange }: Props) {
+export default function Collaboration({ project, agents, task, files, showDetails, detailsVisited, ...changes }: Props) {
   const scope = { project_id: project.id, task_id: task.id };
   const readOnly = project.archived || task.archived;
   const identity = usePanelIdentity();
   const label = (actor: Principal) => authorLabel(actor, agents, identity.identity);
   return <div className="task-panels">
-    <Discussion scope={scope} label={label} readOnly={readOnly} onRefresh={onRefresh} onDraftChange={onDraftChange}
-      compact={!showDetails} task={task} />
+    <Discussion scope={scope} label={label} readOnly={readOnly} compact={!showDetails} task={task} {...changes} />
     {detailsVisited && <div className="task-panels task-panels-related" hidden={!showDetails}>
-      <TaskFiles scope={scope} files={files} label={label} readOnly={readOnly} onRefresh={onRefresh} onDraftChange={onDraftChange} />
-      <Reminders scope={scope} agents={agents} task={task} identity={identity} label={label} readOnly={readOnly}
-        onRefresh={onRefresh} onDraftChange={onDraftChange} />
+      <TaskFiles scope={scope} files={files} label={label} readOnly={readOnly} {...changes} />
+      <Reminders scope={scope} agents={agents} task={task} identity={identity} label={label} readOnly={readOnly} {...changes} />
     </div>}
   </div>;
 }
 
-type SectionProps = {
+type SectionProps = PanelChanges & {
   scope: Scope;
   label: (actor: Principal) => string;
   readOnly: boolean;
-  onRefresh: () => void;
-  onDraftChange: DraftReporter;
 };
 
 function ActivityEntry({ name, date, children, files }: { name: string; date: string; children?: ReactNode; files?: ReactNode }) {
@@ -359,14 +370,14 @@ function ActivityEntry({ name, date, children, files }: { name: string; date: st
   </>;
 }
 
-function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, compact, task }: SectionProps & {
+function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, onPendingChange, compact, task }: SectionProps & {
   compact: boolean; task: Props["task"];
 }) {
   const target = useChangeTarget();
   const targetId = target?.kind === "admin_comment" || target?.kind === "agent_comment" ? target.source_id : undefined;
   const page = usePanelList<Comment>("comments_list", scope, { targetId });
   const targetEntry = usePanelTarget(targetId, page.items);
-  const action = usePanelAction();
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const pending = usePendingFiles();
   const [body, setBody] = useState("");
@@ -448,9 +459,9 @@ function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, compact,
   </section>;
 }
 
-function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange }: SectionProps & { files: FileInfo[] }) {
+function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange, onPendingChange }: SectionProps & { files: FileInfo[] }) {
   const pending = usePendingFiles();
-  const action = usePanelAction();
+  const action = usePanelAction(onPendingChange);
   usePanelDraft(onDraftChange, "files", Boolean(pending.drafts.length));
 
   async function attach() {
@@ -490,14 +501,14 @@ function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange }: 
   </section>;
 }
 
-function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, onDraftChange }: SectionProps & {
+function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, onDraftChange, onPendingChange }: SectionProps & {
   agents: Agent[]; task: Task; identity: ReturnType<typeof usePanelIdentity>;
 }) {
   const target = useChangeTarget();
   const targetId = target?.kind === "reminder_due" ? target.source_id : undefined;
   const page = usePanelList<Reminder>("reminders_list", scope, { targetId });
   const targetEntry = usePanelTarget(targetId, page.items);
-  const action = usePanelAction();
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [form, setForm] = useState<{ existing?: Reminder; recipient: string; text: string; date?: string }>();
   const originalDate = toLocal(form?.existing?.due_at ?? null);

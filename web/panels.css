@@ -111,6 +111,21 @@
 
 .task-panels-composer-actions [type="submit"] { margin-inline-start: auto; }
 
+.task-panels-picker {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-panels-picker > span { font-weight: 600; }
+
+.task-panels-picker-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
 .task-panels .task-panels-timeline > .task-panels-activity {
   grid-template-columns: 24px minmax(0, 1fr);
   align-items: start;

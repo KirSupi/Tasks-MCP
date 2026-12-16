@@ -4,7 +4,7 @@ import { api } from "./api.js";
 import type { Agent, Project } from "./api.js";
 import { useChangeTarget } from "./ChangeTarget.js";
 import { authorLabel, PageControls, PanelInputError, PanelTime, usePanelAction, usePanelDraft, usePanelIdentity, usePanelList, usePanelTarget, useRequestId } from "./Collaboration.js";
-import type { Principal, Scope } from "./Collaboration.js";
+import type { PanelChanges, Principal, Scope } from "./Collaboration.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { t } from "./i18n.js";
@@ -28,9 +28,9 @@ type Data = {
   code_refs: CodeRef[];
   terms: { revision: number };
 };
-type Props = { project: Project; data: Data; onRefresh: () => void; onDraftChange: Parameters<typeof usePanelDraft>[0] };
+type Props = PanelChanges & { project: Project; data: Data };
 type Label = (author: Principal) => string;
-type Editable = { scope: Scope; writable: boolean; label: Label; onRefresh: () => void; onDraftChange: Props["onDraftChange"] };
+type Editable = PanelChanges & { scope: Scope; writable: boolean; label: Label };
 
 const handoffFields: { key: keyof HandoffDraft; label: [string, string]; required: boolean }[] = [
   { key: "next_step", label: ["Next step", "Следующий шаг"], required: true },
@@ -63,7 +63,7 @@ export default function ContextPanel(props: Props) {
   return <ContextContent key={`${props.project.id}/${props.data.task.id}`} {...props} />;
 }
 
-function ContextContent({ project, data, onRefresh, onDraftChange }: Props) {
+function ContextContent({ project, data, ...changes }: Props) {
   const { task } = data;
   const scope = { project_id: project.id, task_id: task.id };
   const identity = usePanelIdentity();
@@ -81,7 +81,7 @@ function ContextContent({ project, data, onRefresh, onDraftChange }: Props) {
   const label: Label = author => authorLabel(author, agents, actor);
   const readOnly = project.archived || task.archived;
   const writable = !readOnly && task.status !== "done" && !!actor && (isAdmin || task.assignee_id === actor.id);
-  const editable = { scope, writable, label, onRefresh, onDraftChange };
+  const editable = { scope, writable, label, ...changes };
 
   return <div className="task-panels">
     {readOnly && <p className="task-panels-note">{t("Archived · read-only", "Архив · только просмотр")}</p>}
@@ -115,8 +115,8 @@ function HandoffDetails({ handoff, label, latest }: { handoff: Handoff; label: L
   </article>;
 }
 
-function Handoffs({ scope, writable, latest, label, onRefresh, onDraftChange }: Editable & { latest: Handoff | null }) {
-  const action = usePanelAction();
+function Handoffs({ scope, writable, latest, label, onRefresh, onDraftChange, onPendingChange }: Editable & { latest: Handoff | null }) {
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [showHistory, setShowHistory] = useState(false);
   const [draft, setDraft] = useState<HandoffDraft>();
@@ -213,8 +213,8 @@ function CopyValue({ label, value }: { label: string; value: string }) {
   </div>;
 }
 
-function CodeRefs({ scope, writable, refs, label, onRefresh, onDraftChange }: Editable & { refs: CodeRef[] }) {
-  const action = usePanelAction();
+function CodeRefs({ scope, writable, refs, label, onRefresh, onDraftChange, onPendingChange }: Editable & { refs: CodeRef[] }) {
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [draft, setDraft] = useState<CodeDraft>();
   usePanelDraft(onDraftChange, "code", !!draft && Object.values(draft).some(Boolean));

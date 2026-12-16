@@ -6,6 +6,7 @@ import { api, fromLocal, toLocal, uuid } from './api.js';
 import type { Agent, Project } from './api.js';
 import { useChangeTarget } from './ChangeTarget.js';
 import Collaboration from './Collaboration.js';
+import type { PanelChanges } from './Collaboration.js';
 import ContextPanel from './ContextPanel.js';
 import { Button } from './components/ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
@@ -403,13 +404,14 @@ function ReviewSnapshot({ review, revision, authorName }: {
   </section>;
 }
 
-function displayDate(value: string | null) {
+function displayDate(value: string | null, compact = false) {
   if (!value) return t('Not set', 'Не задан');
   const local = toLocal(value);
   // toLocal already applies the configured time zone.
-  return language() === 'ru' ? local.replace('T', ' ')
+  return !compact && language() === 'ru' ? local.replace('T', ' ')
     : new Date(`${local}Z`).toLocaleString(locale(), {
       year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+      hourCycle: compact ? 'h23' : undefined,
     });
 }
 
@@ -451,6 +453,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const [notice, setNotice] = useState<keyof ReturnType<typeof noticeMessages> | null>(null);
   const [loading, setLoading] = useState(Boolean(cardId));
   const [busy, setBusy] = useState(false);
+  const [panelsBusy, setPanelsBusy] = useState(false);
   const [nestedDrafts, setNestedDrafts] = useState<Record<string, boolean>>({});
   const [discard, setDiscard] = useState<{ proceed: () => void; cancel?: () => void } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -466,6 +469,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const requestSequence = useRef(0);
   const pendingReview = useRef(requestedTransition === 'review');
   const mutationInProgress = useRef(false);
+  const pendingPanelMutations = useRef(0);
   const createAttempt = useRef<{ payload: string; id: string } | null>(null);
   const editKind = edit?.kind;
   const projectAgents = agents.filter(agent => agent.project_ids.includes(project.id));
@@ -549,12 +553,16 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const reportDraft = useCallback((section: string, dirty: boolean) => {
     setNestedDrafts(current => current[section] === dirty ? current : { ...current, [section]: dirty });
   }, []);
+  const reportPending: PanelChanges['onPendingChange'] = useCallback(delta => {
+    pendingPanelMutations.current += delta;
+    setPanelsBusy(pendingPanelMutations.current > 0);
+  }, []);
   const taskDirty = cardId
     ? editChanged(edit) || Boolean(targetStatus && targetStatus !== task?.status)
     : fieldsChanged(fields, emptyFields) || termsChanged(initialTerms, noTerms);
 
   function requestDiscard(proceed: () => void, cancel?: () => void, scope = 'card') {
-    if (mutationInProgress.current) { cancel?.(); return; }
+    if (mutationInProgress.current || pendingPanelMutations.current > 0) { cancel?.(); return; }
     const partialDate = root.current?.querySelector<HTMLInputElement>('[data-card-field="due_at"]')?.validity.badInput;
     const dirty = scope === 'edit' ? editChanged(edit) : taskDirty || Object.values(nestedDrafts).some(Boolean);
     if (!dirty && !partialDate) { proceed(); return; }
@@ -579,7 +587,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   }
 
   async function mutate(operation: () => Promise<void>) {
-    if (mutationInProgress.current) return;
+    if (mutationInProgress.current || pendingPanelMutations.current > 0) return;
     mutationInProgress.current = true;
     setBusy(true);
     setFailure(null);
@@ -697,7 +705,6 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
       setData(current => current && { ...current, task: updated, terms });
       setEdit(null);
       setIssue(null);
-      setTargetStatus(null);
       setNotice(edit.kind === 'review' ? 'review' : 'saved');
       heading.current?.focus();
       await readCard(updated.id);
@@ -711,7 +718,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
         project_id: project.id, task_id: task.id, expected_version: task.version, ...patch,
       });
       setData(current => current && { ...current, task: updated });
-      setTargetStatus(null);
+      if (operation === 'task_move') setTargetStatus(null);
       setNotice(operation === 'task_archive' ? (updated.archived ? 'archived' : 'restored') : 'moved');
       await readCard(updated.id);
     });
@@ -742,7 +749,6 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   function cancelEdit() {
     setEdit(null);
     setIssue(null);
-    setTargetStatus(null);
     setFailure(null);
     setNotice(null);
     heading.current?.focus();
@@ -753,7 +759,9 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
     onChanged();
   }
 
-  const blocked = busy || loading || Boolean(cardId && failure?.conflict);
+  const dismissBlocked = busy || panelsBusy;
+  const blocked = dismissBlocked || loading || Boolean(cardId && failure?.conflict);
+  const panelChanges = { onRefresh: refreshNested, onDraftChange: reportDraft, onPendingChange: reportPending };
   const reviewEdit = edit?.kind === 'review' ? edit : null;
   const creating = !cardId && !project.archived;
   const submitLabel = creating ? t('Create task', 'Создать задачу')
@@ -818,7 +826,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
             </DropdownMenuContent>
           </DropdownMenu>}
           <Button variant="ghost" size="icon" aria-label={t('Close task card', 'Закрыть карточку')}
-            onClick={() => requestDiscard(onClose)} disabled={busy}><X aria-hidden="true" /></Button>
+            onClick={() => requestDiscard(onClose)} disabled={dismissBlocked}><X aria-hidden="true" /></Button>
         </div>
       </header>
 
@@ -906,8 +914,8 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
               </div>
               <div><dt>{t('Assignee', 'Исполнитель')}</dt><dd className="task-card-property"><UserRound aria-hidden="true" />{assignee}</dd></div>
               <div><dt>{t('Priority', 'Приоритет')}</dt><dd className="task-card-property"><Flag aria-hidden="true" />{priorities[data.task.priority]}</dd></div>
-              <div><dt>{t('Due date', 'Срок')}</dt><dd className="task-card-property"><CalendarDays aria-hidden="true" />
-                {data.task.due_at ? <time dateTime={data.task.due_at}>{displayDate(data.task.due_at)}</time> : displayDate(null)}
+              <div><dt>{t('Due date', 'Срок')}</dt><dd className="task-card-property task-card-due"><CalendarDays aria-hidden="true" />
+                {data.task.due_at ? <time dateTime={data.task.due_at}>{displayDate(data.task.due_at, true)}</time> : displayDate(null)}
               </dd></div>
             </dl>
             {!archived && targetStatus && targetStatus !== data.task.status && <Button variant="outline" disabled={blocked}
@@ -1027,11 +1035,11 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
             </div>}
 
             <div hidden={!showOverview && tab !== 'collaboration'}>
-              <Collaboration project={project} agents={agents} task={data.task} files={data.files} onRefresh={refreshNested}
-                showDetails={tab === 'collaboration'} detailsVisited={visitedTabs.has('collaboration')} onDraftChange={reportDraft} />
+              <Collaboration project={project} agents={agents} task={data.task} files={data.files}
+                showDetails={tab === 'collaboration'} detailsVisited={visitedTabs.has('collaboration')} {...panelChanges} />
             </div>
             {visitedTabs.has('context') && <div hidden={tab !== 'context'}>
-              <ContextPanel project={project} data={data} onRefresh={refreshNested} onDraftChange={reportDraft} />
+              <ContextPanel project={project} data={data} {...panelChanges} />
             </div>}
           </div>
         </div>}
@@ -1043,10 +1051,10 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
         <div className="task-card-actions">
           {creating || edit ? <Fragment key="form">
             <Button variant="outline" onClick={() => creating ? requestDiscard(onClose) : requestDiscard(cancelEdit, undefined, 'edit')}
-              disabled={busy}>{t('Cancel', 'Отмена')}</Button>
+              disabled={dismissBlocked}>{t('Cancel', 'Отмена')}</Button>
             <Button type="submit" form={formId} disabled={submitDisabled}>{submitLabel}</Button>
           </Fragment> : <Fragment key="view">
-            <Button variant="outline" onClick={() => requestDiscard(onClose)} disabled={busy}>{t('Close', 'Закрыть')}</Button>
+            <Button variant="outline" onClick={() => requestDiscard(onClose)} disabled={dismissBlocked}>{t('Close', 'Закрыть')}</Button>
             {task && !archived && overview && <Button onClick={startFieldEdit} disabled={blocked}>
               <Pencil aria-hidden="true" />{t('Edit', 'Редактировать')}
             </Button>}
