@@ -240,4 +240,16 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await expectNoHorizontalOverflow(page);
   await dialog.getByRole('button', { name: 'Закрыть карточку' }).click();
   await expect(dialog).toBeHidden();
+
+  await openAppearance(page);
+  await densityControl.selectOption('comfortable');
+  await choice(appearance, 'Цвет акцента', 'Бирюзовый').check();
+  await expectAppearance(page, { ...customized, density: 'comfortable', accent: 'teal' });
+  await page.getByRole('link', { name: 'Доска', exact: true }).click();
+  const toggle = board.getByRole('button', { name: 'Показывать исполнителей' });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(board.getByRole('combobox', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 });

@@ -7,6 +7,18 @@ import './board.css';
 const statuses = ['todo', 'in_progress', 'review', 'done'] as const;
 type Status = typeof statuses[number];
 
+const assigneeVisibilityKey = 'tasks-mcp.board.show-assignees';
+
+function readAssigneeVisibility() {
+  try {
+    return localStorage.getItem(assigneeVisibilityKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+let showAssigneesPreference = readAssigneeVisibility();
+
 function statusLabel(status: Status) {
   return {
     todo: t('To do', 'К выполнению'),
@@ -162,8 +174,6 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
     : new Date(`${local}Z`).toLocaleString(locale(), {
       year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
     });
-  const name = assignee ?? (task.assignee_id
-    ? t('Unavailable assignee', 'Недоступный исполнитель') : t('Unassigned', 'Не назначен'));
   const priority = task.priority === 'high' ? t('High priority', 'Высокий приоритет') : t('Low priority', 'Низкий приоритет');
 
   return (
@@ -178,18 +188,22 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
           </span>
         )}
       </div>
-      <div className="board-task-facts">
-        <span className="board-assignee" title={name}>
-          <Icon name="person" /><span>{name}</span>
-        </span>
-        {task.due_at && (
-          <span className="board-due" data-overdue={!!overdue}>
-            <Icon name="calendar" />
-            <time dateTime={task.due_at}>{date}</time>
-            {overdue && <span className="board-overdue-text">{t('Overdue', 'Просрочено')}</span>}
-          </span>
-        )}
-      </div>
+      {(assignee || task.due_at) && (
+        <div className="board-task-facts">
+          {assignee && (
+            <span className="board-assignee" title={assignee}>
+              <Icon name="person" /><span>{assignee}</span>
+            </span>
+          )}
+          {task.due_at && (
+            <span className="board-due" data-overdue={!!overdue}>
+              <Icon name="calendar" />
+              <time dateTime={task.due_at}>{date}</time>
+              {overdue && <span className="board-overdue-text">{t('Overdue', 'Просрочено')}</span>}
+            </span>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -203,6 +217,7 @@ function ProjectBoard({ project, agents, refresh, getProjectDialogGeneration, on
   const [archive, setArchive] = useState(false);
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
+  const [showAssignees, setShowAssignees] = useState(showAssigneesPreference);
   const [assigneeId, setAssigneeId] = useState('');
   const [status, setStatus] = useState<Status | ''>('');
   const [overdue, setOverdue] = useState(false);
@@ -313,7 +328,26 @@ function ProjectBoard({ project, agents, refresh, getProjectDialogGeneration, on
     setOverdue(false);
   }
 
-  const assignee = (task: Task) => agents.find(agent => agent.id === task.assignee_id)?.name;
+  function toggleAssignees() {
+    const next = !showAssignees;
+    showAssigneesPreference = next;
+    setShowAssignees(next);
+    if (!next) setAssigneeId('');
+    try {
+      localStorage.setItem(assigneeVisibilityKey, String(next));
+    } catch {
+      // Keep the choice for this visit when storage is unavailable.
+    }
+  }
+
+  function assignee(task: Task) {
+    if (!showAssignees) return undefined;
+    if (!task.assignee_id) return t('Unassigned', 'Не назначен');
+    return agents.find(agent => agent.id === task.assignee_id)?.name
+      ?? t('Unavailable assignee', 'Недоступный исполнитель');
+  }
+
+  const assigneeToggleLabel = t('Show assignees', 'Показывать исполнителей');
   const recoveryTaskId = actionError?.taskId;
   const createButton = !project.archived && (
     <button type="button" className="btn primary board-create" onClick={createTask}>
@@ -351,6 +385,10 @@ function ProjectBoard({ project, agents, refresh, getProjectDialogGeneration, on
           <button type="button" aria-pressed={archive} onClick={() => { clearDrag(); setArchive(true); }}>
             <Icon name="archive" /> {t('Archive', 'Архив')}
           </button>
+          <button type="button" aria-label={assigneeToggleLabel} title={assigneeToggleLabel}
+            aria-pressed={showAssignees} onClick={toggleAssignees}>
+            <Icon name="person" />
+          </button>
         </div>
         {(archive || filtered || !empty) && createButton}
       </header>
@@ -365,12 +403,14 @@ function ProjectBoard({ project, agents, refresh, getProjectDialogGeneration, on
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) setAppliedSearch(normalizedSearch);
             }} />
         </label>
-        <select className="field" aria-label={t('Assignee', 'Исполнитель')} value={selectedAssignee}
-          onChange={event => setAssigneeId(event.target.value)}>
-          <option value="">{t('All assignees', 'Все исполнители')}</option>
-          <option value="unassigned">{t('Unassigned', 'Не назначен')}</option>
-          {projectAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-        </select>
+        {showAssignees && (
+          <select className="field" aria-label={t('Assignee', 'Исполнитель')} value={selectedAssignee}
+            onChange={event => setAssigneeId(event.target.value)}>
+            <option value="">{t('All assignees', 'Все исполнители')}</option>
+            <option value="unassigned">{t('Unassigned', 'Не назначен')}</option>
+            {projectAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+          </select>
+        )}
         <select className="field" aria-label={t('Status', 'Статус')} value={status} onChange={event => setStatus(event.target.value as Status | '')}>
           <option value="">{t('All statuses', 'Все статусы')}</option>
           {statuses.map(item => <option key={item} value={item}>{statusLabel(item)}</option>)}
