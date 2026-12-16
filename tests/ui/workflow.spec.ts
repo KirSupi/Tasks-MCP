@@ -28,7 +28,7 @@ test('browser and MCP complete one task without losing files, comments or transi
   const { items: projects } = await operation<{ items: { id: string; name: string }[] }>(request, url, 'projects_list', {});
   const projectId = projects.find(project => project.name === projectName)!.id;
 
-  await page.getByRole('link', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('link', { name: 'ИИ-агенты', exact: true }).click();
   await page.getByLabel('Имя агента').fill(agentName);
   await page.getByRole('button', { name: 'Создать агента' }).click();
   const agentRow = page.getByRole('listitem').filter({ hasText: agentName });
@@ -45,7 +45,8 @@ test('browser and MCP complete one task without losing files, comments or transi
   const create = page.getByRole('dialog', { name: 'Новая задача' });
   await create.getByRole('textbox', { name: 'Заголовок', exact: true }).fill(title);
   await create.getByRole('textbox', { name: 'Описание', exact: true }).fill(description);
-  await create.getByRole('combobox', { name: 'Исполнитель', exact: true }).selectOption(agentId);
+  await create.getByRole('button', { name: 'Исполнитель', exact: true }).click();
+  await page.getByRole('group', { name: 'ИИ-агенты' }).getByRole('button', { name: new RegExp(agentName) }).click();
   await create.getByRole('button', { name: 'Создать задачу' }).click();
   const card = page.getByRole('dialog', { name: title });
   const files = card.getByRole('region', { name: 'Файлы задачи' });
@@ -128,10 +129,10 @@ test('browser and MCP complete one task without losing files, comments or transi
   const history = reopened.getByRole('region', { name: 'История и отчёты' });
   const timeline = history.getByRole('list').getByRole('listitem');
   const expectedTransitions = [
-    { label: 'Создана · К выполнению', author: /админ/i },
+    { label: 'Создана · К выполнению', author: 'Local admin' },
     { label: 'К выполнению → В работе', author: agentName },
     { label: 'В работе → На проверке', author: agentName },
-    { label: 'На проверке → Готово', author: /админ/i },
+    { label: 'На проверке → Готово', author: 'Local admin' },
   ];
   await expect(timeline).toHaveCount(expectedTransitions.length);
   for (const [index, expected] of expectedTransitions.entries()) {

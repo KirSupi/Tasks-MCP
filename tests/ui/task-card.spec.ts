@@ -250,7 +250,7 @@ test('protected criteria survive an agent edit and the browser flags an old revi
   await openBoard(page, project);
   const dialog = await openCard(page, task.title);
   await dialog.getByRole('tab', { name: 'Условия и проверка' }).click();
-  await expect(dialog.getByText('Защищены администратором', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Защищены управляющим проектом', { exact: true })).toBeVisible();
   await expect(dialog.getByText(newText, { exact: true })).toBeVisible();
   await dialog.getByRole('tab', { name: 'Контекст и история' }).click();
   const history = dialog.getByRole('region', { name: 'История и отчёты' });

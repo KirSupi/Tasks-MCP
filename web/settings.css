@@ -70,6 +70,25 @@
   gap: 10px 12px;
 }
 
+.project-owner {
+  margin: 3px 0 0;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.project-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.workspace-admin-modal {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
 .workspace-admin .workspace-admin-inline-form > .workspace-admin-field {
   flex: 1 1 12rem;
   max-width: 21rem;
@@ -285,6 +304,8 @@
 }
 
 @media (max-width: 540px) {
+  .shell-project-item { flex-wrap: wrap; }
+  .project-row-actions { margin-inline-start: auto; }
   .workspace-admin .workspace-admin-inline-form > .workspace-admin-field {
     max-width: none;
   }

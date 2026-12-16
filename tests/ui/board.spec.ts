@@ -23,7 +23,7 @@ test('board and archive hide assignees by default and remember the display prefe
   });
   const assignedName = card(assigned.title).getByText(agent.name, { exact: true });
   const unassignedName = card(unassigned.title).getByText('Не назначен', { exact: true });
-  const archivedName = card(archived.title).getByText(agent.name, { exact: true });
+  const archivedName = card(archived.title).getByText(agent.name, { exact: false });
   const filter = page.getByRole('combobox', { name: 'Исполнитель', exact: true });
   const display = board.getByRole('button', { name: 'Вид', exact: true });
   const toggle = page.getByRole('menuitemcheckbox', { name: 'Показывать исполнителей' });
@@ -121,7 +121,7 @@ test('board filters by assignee, status, lateness and task title or number', asy
   await toggleAssignees();
   await filter.click();
   const assignee = page.getByRole('combobox', { name: 'Исполнитель', exact: true });
-  await assignee.selectOption({ label: agent.name });
+  await assignee.selectOption(agent.id);
   await expect(card(unassigned)).toBeHidden();
   await expect(card(overdue)).toBeVisible();
   await expect(card(future)).toBeVisible();

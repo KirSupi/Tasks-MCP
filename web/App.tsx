@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Archive, ArrowRight, BookOpen, ChevronRight, ChevronsUpDown, CircleCheck, CircleHelp, Columns2, Ellipsis, Folder, Inbox as InboxIcon, LogOut, Moon, PanelLeft, Pencil, Plus, RefreshCw, Settings as SettingsIcon, Sun, X } from "lucide-react";
+import { Archive, ArrowRight, BookOpen, Bot, ChevronRight, ChevronsUpDown, CircleCheck, CircleHelp, Columns2, Ellipsis, Folder, Inbox as InboxIcon, LogOut, Moon, PanelLeft, Pencil, Plus, RefreshCw, Settings as SettingsIcon, Sun, Users, X } from "lucide-react";
 import Markdown from "react-markdown";
 import { LanguageSelect } from "./Appearance.js";
 import Board from "./Board.js";
@@ -12,22 +12,24 @@ import { Input } from "./components/ui/input.js";
 import { ProjectMark } from "./components/ui/project-mark.js";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./components/ui/sheet.js";
 import Inbox from "./Inbox.js";
-import Settings from "./Settings.js";
-import type { BoardColumn, BoardStatuses } from "../src/contracts.js";
+import Settings, { AgentSettings } from "./Settings.js";
+import People from "./People.js";
+import ProjectAccessDialog from "./ProjectAccess.js";
+import type { BoardColumn, BoardStatuses, ManagedAgent, Person, ProjectAccess } from "../src/contracts.js";
 import TaskCard, { type TaskNavigationGuard } from "./TaskCard.js";
-import { api, ApiError, authStatus, onSessionExpired, sessionLogin, sessionLogout, setTimezone, uuid } from "./api.js";
-import type { Agent, Project } from "./api.js";
+import { api, ApiError, authStatus, bindActor, onSessionExpired, sessionLogin, sessionLogout, setTimezone, uuid } from "./api.js";
+import type { Project } from "./api.js";
 import { t, useLanguage } from "./i18n.js";
 import { setWorkspaceTheme } from "./lib/appearance.js";
 
 const icons = {
-  board: Columns2, inbox: InboxIcon, projects: Folder, settings: SettingsIcon,
+  board: Columns2, inbox: InboxIcon, projects: Folder, settings: SettingsIcon, people: Users, agents: Bot,
   help: BookOpen, add: Plus, refresh: RefreshCw, arrow: ArrowRight,
 };
 type IconName = keyof typeof icons;
-type Page = "board" | "inbox" | "projects" | "settings" | "help";
-type Identity = { id: string; role: "admin"; name: string; auth_enabled: boolean };
-type Workspace = { identity: Identity; projects: Project[]; agents: Agent[] };
+type Page = "board" | "inbox" | "projects" | "people" | "agents" | "settings" | "help";
+type Identity = Person & { auth_enabled: boolean };
+type Workspace = { identity: Identity; projects: Project[]; agents: ManagedAgent[]; people: Person[] };
 type ProjectEditor = { action: "create" } | { action: "rename" | "archive" | "restore"; project: Project };
 type Startup = "loading" | "workspace" | "login" | "failed";
 
@@ -35,12 +37,16 @@ const pageLabels: Record<Page, readonly [string, string]> = {
   board: ["Board", "Доска"],
   inbox: ["Inbox", "Входящие"],
   projects: ["Projects", "Проекты"],
+  people: ["People", "Люди"],
+  agents: ["AI agents", "ИИ-агенты"],
   settings: ["Settings", "Настройки"],
   help: ["Help and skills", "Помощь и скиллы"],
 };
-const pageDescriptions: Record<"projects" | "settings" | "help", readonly [string, string]> = {
+const pageDescriptions: Record<Exclude<Page, "board" | "inbox">, readonly [string, string]> = {
   projects: ["Manage your active and archived projects.", "Управляйте активными и архивными проектами."],
-  settings: ["Personal preferences, agent access, and installation settings.", "Личные настройки, доступ агентов и параметры установки."],
+  people: ["Personal accounts and workspace access.", "Личные учётные записи и доступ к пространству."],
+  agents: ["Connections, ownership, and project access for MCP clients.", "Подключения, владельцы и доступ к проектам для MCP-клиентов."],
+  settings: ["Appearance and credentials.", "Оформление и ключи."],
   help: ["Connect an MCP client and explore the built-in skills.", "Подключите MCP-клиент и изучите встроенные скиллы."],
 };
 function readPage(): Page {
@@ -213,8 +219,9 @@ function ProjectDialog({ editor, onClose, onSaved }: {
   </Dialog>;
 }
 
-function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
+function ProjectsPage({ projects, selectedId, onOpen, onEdit, directory, onAccess }: {
   projects: Project[]; selectedId: string | null; onOpen: (id: string) => void; onEdit: (editor: ProjectEditor) => void;
+  directory: Record<string, ProjectAccess>; onAccess: (id: string) => void;
 }) {
   const active = projects.filter(project => !project.archived);
   const archived = projects.filter(project => project.archived);
@@ -222,16 +229,23 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
     return <section className="stack shell-project-group" aria-label={title}>
       <h2>{title} <span className="shell-count">{items.length}</span></h2>
       {items.length === 0 && <p className="shell-surface muted shell-list-empty">{empty}</p>}
-      {items.map(project => <article className="shell-surface shell-project-item" key={project.id}>
+      {items.map(project => {
+        const access = directory[project.id];
+        return <article className="shell-surface shell-project-item" key={project.id}>
         <ProjectMark alternate={project.id !== selectedId} />
         <div className="shell-project-name">
           <h3><a href="#board" onClick={event => { event.preventDefault(); onOpen(project.id); }}>{project.name}</a></h3>
           {project.archived && <span className="shell-status"><Archive aria-hidden="true" />{t("Read-only", "Только чтение")}</span>}
           {!project.archived && project.id === selectedId && <span className="shell-status" data-tone="accent"><CircleCheck aria-hidden="true" />{t("Current project", "Текущий проект")}</span>}
+          {access && <p className="project-owner muted">{t("Owner:", "Владелец:")} {access.owner.name}</p>}
         </div>
-        {project.archived ? <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</Button> :
-          <ProjectActions project={project} onEdit={onEdit} />}
-      </article>)}
+        <div className="project-row-actions">
+          {access?.capabilities.manage_members && <Button variant="outline" onClick={() => onAccess(project.id)}>{t("Manage access", "Настроить доступ")}</Button>}
+          {project.archived ? access?.capabilities.archive_project && <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</Button> :
+            (access?.capabilities.rename_project || access?.capabilities.archive_project) && <ProjectActions project={project} access={access} onEdit={onEdit} />}
+        </div>
+      </article>;
+      })}
     </section>;
   }
 
@@ -241,7 +255,7 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit }: {
   </div>;
 }
 
-function ProjectActions({ project, onEdit }: { project: Project; onEdit: (editor: ProjectEditor) => void }) {
+function ProjectActions({ project, access, onEdit }: { project: Project; access: ProjectAccess; onEdit: (editor: ProjectEditor) => void }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef<"rename" | "archive" | null>(null);
   return <DropdownMenu>
@@ -260,8 +274,8 @@ function ProjectActions({ project, onEdit }: { project: Project; onEdit: (editor
       trigger.current?.focus();
       onEdit({ action, project });
     }}>
-      <DropdownMenuItem onSelect={() => { selected.current = "rename"; }}><Pencil aria-hidden="true" />{t("Rename", "Переименовать")}</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => { selected.current = "archive"; }}><Archive aria-hidden="true" />{t("Archive", "Архивировать")}</DropdownMenuItem>
+      {access.capabilities.rename_project && <DropdownMenuItem onSelect={() => { selected.current = "rename"; }}><Pencil aria-hidden="true" />{t("Rename", "Переименовать")}</DropdownMenuItem>}
+      {access.capabilities.archive_project && <DropdownMenuItem onSelect={() => { selected.current = "archive"; }}><Archive aria-hidden="true" />{t("Archive", "Архивировать")}</DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -338,7 +352,7 @@ function HelpPage({ authEnabled }: { authEnabled: boolean }) {
         <p className="muted">{authEnabled
           ? <>{t("Send the agent key in the", "Передайте ключ агента в заголовке")} <code>Authorization: Bearer …</code>{t(" header.", ".")}</>
           : <>{t("Send the registered agent ID in the", "Передайте ID зарегистрированного агента в заголовке")} <code>X-Agent-Id</code>{t(" header.", ".")}</>}</p>
-        <a href="#settings">{t("Manage agents and access", "Управление агентами и доступом")} <Icon name="arrow" size={14} /></a>
+        <a href="#agents">{t("Manage agents and access", "Управление агентами и доступом")} <Icon name="arrow" size={14} /></a>
       </div>
     </section>
     <section className="stack" aria-labelledby="skills-title">
@@ -414,9 +428,9 @@ function Gate({ startup, message, onLogin, onRetry }: {
       {startup === "login" ? <form className="stack shell-login" onSubmit={submit}>
         <div className="shell-login-heading">
           <h1>{t("Sign in to Tasks MCP", "Вход в Tasks MCP")}</h1>
-          <p className="muted">{t("Enter the administrator key to open the workspace.", "Введите ключ администратора, чтобы открыть рабочее пространство.")}</p>
+          <p className="muted">{t("Use the personal key issued for your account to open your projects and inbox.", "Введите личный ключ вашей учётной записи, чтобы открыть свои проекты и входящие.")}</p>
         </div>
-        <label className="stack shell-label">{t("Administrator key", "Ключ администратора")}
+        <label className="stack shell-label">{t("Personal key", "Личный ключ")}
           <Input type="password" autoComplete="current-password" value={key}
             onChange={event => { setKey(event.target.value); setError(null); }}
             placeholder={t("Enter key", "Введите ключ")} required autoFocus />
@@ -469,6 +483,9 @@ export default function App() {
   const [page, setPage] = useState<Page>(readPage);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [editor, setEditor] = useState<ProjectEditor | null>(null);
+  const [accessId, setAccessId] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<Record<string, ProjectAccess>>({});
+  const [accessError, setAccessError] = useState("");
   const [task, setTask] = useState<{
     id: string | null; projectId: string; target?: ChangeTarget; requestedTransition?: BoardColumn;
   } | null>(null);
@@ -495,6 +512,28 @@ export default function App() {
   const updateBoardQuery = useCallback((key: string) => {
     setBoardQuery(previous => previous.key === key ? previous : { key, revision: previous.revision + 1 });
   }, []);
+
+  const visibleProjects = workspace?.projects;
+  useEffect(() => {
+    if (!visibleProjects || startup !== "workspace") return;
+    const ids = page === "projects" || page === "agents" ? visibleProjects.map(project => project.id) : projectId ? [projectId] : [];
+    let active = true;
+    setAccessError("");
+    for (const id of ids) {
+      api<ProjectAccess>("project_access_get", { project_id: id }).then(access => {
+        if (active) setDirectory(current => ({ ...current, [id]: access }));
+      }).catch(failure => {
+        if (!active) return;
+        setDirectory(current => {
+          const next = { ...current };
+          delete next[id];
+          return next;
+        });
+        setAccessError(errorMessage(failure));
+      });
+    }
+    return () => { active = false; };
+  }, [visibleProjects, projectId, page, refresh, startup]);
 
   useEffect(() => {
     if (!projectId || startup !== "workspace") return;
@@ -545,14 +584,17 @@ export default function App() {
     if (!background) setStartup("loading");
     try {
       const identity = await api<Identity>("identity_get");
-      const [projects, agents, settings] = await Promise.all([
+      if (version !== loadVersion.current) return;
+      bindActor(identity.id);
+      const [projects, agents, settings, people] = await Promise.all([
         api<{ items: Project[] }>("projects_list", { include_archived: true }),
-        api<{ items: Agent[] }>("agents_list"),
+        api<{ items: ManagedAgent[] }>("agent_directory"),
         api<{ timezone: string }>("settings_get"),
+        identity.role === "admin" ? api<{ items: Person[] }>("people_list") : { items: [identity] },
       ]);
       if (version !== loadVersion.current) return;
       setTimezone(settings.timezone);
-      setWorkspace({ identity, projects: projects.items, agents: agents.items });
+      setWorkspace({ identity, projects: projects.items, agents: agents.items, people: people.items });
       setProjectId(previous => projects.items.some(item => item.id === previous)
         ? previous : (projects.items.find(item => !item.archived) ?? projects.items[0])?.id ?? null);
       setRefresh(value => value + 1);
@@ -587,9 +629,11 @@ export default function App() {
     }
   }, [editProject]);
 
+  const onWorkspaceChanged = useCallback(() => { void reload(true); }, [reload]);
+
   useEffect(() => {
     void reload();
-    const unsubscribe = onSessionExpired(() => { void reload(true); });
+    const unsubscribe = onSessionExpired(() => { window.location.reload(); });
     const navigate = () => {
       const nextHash = window.location.hash;
       if (nextHash === acceptedHash.current) return;
@@ -651,6 +695,11 @@ export default function App() {
       await sessionLogout();
       setWorkspace(null);
       setTask(null);
+      setProjectId(null);
+      setDirectory({});
+      setAccessId(null);
+      setColumnState(undefined);
+      setBoardQuery({ key: "", revision: 0 });
       editProject(null);
       await reload();
     } catch (failure) {
@@ -663,8 +712,11 @@ export default function App() {
   if (startup !== "workspace" || !workspace) return <Gate startup={startup} message={error}
     onLogin={async key => { await sessionLogin(key); await reload(); }} onRetry={() => { void reload(); }} />;
 
-  const { identity, projects, agents } = workspace;
+  const { identity, projects, agents, people } = workspace;
   const project = projects.find(item => item.id === projectId) ?? null;
+  const access = project ? directory[project.id] : undefined;
+  const accessProject = accessId ? projects.find(item => item.id === accessId) : undefined;
+  const accessDialog = accessProject ? directory[accessProject.id] : undefined;
   const activeProjects = projects.filter(item => !item.archived);
   const archivedProjects = projects.filter(item => item.archived);
   const alternateMark = (item: Project) => item.id !== projectId;
@@ -679,13 +731,19 @@ export default function App() {
     });
   };
   let content: ReactNode;
-  if (page === "settings") content = <Settings key={settingsRefresh} projects={projects} agents={agents} onChanged={() => { void reload(true); }} />;
+  if (page === "settings") content = <Settings key={settingsRefresh} projects={projects} agents={agents} people={people}
+    identity={identity} authEnabled={identity.auth_enabled} onChanged={onWorkspaceChanged}/>;
+  else if (page === "people") content = <People identity={identity} people={people} authEnabled={identity.auth_enabled} onChanged={onWorkspaceChanged}/>;
+  else if (page === "agents") content = <AgentSettings projects={projects} agents={agents} people={people} identity={identity}
+    authEnabled={identity.auth_enabled} onChanged={onWorkspaceChanged}
+    ownerProjects={id => projects.filter(item => directory[item.id]?.participants.some(person => person.id === id))}/>;
   else if (page === "help") content = <HelpPage authEnabled={identity.auth_enabled} />;
   else if (page === "projects") content = <ProjectsPage projects={projects} selectedId={projectId}
-    onOpen={id => navigate("board", id)} onEdit={editProject} />;
+    onOpen={id => navigate("board", id)} onEdit={editProject} directory={directory} onAccess={setAccessId} />;
   else if (!project) content = <FirstProject onCreated={created => savedProject(created, true)} />;
-  else if (page === "inbox") content = <Inbox key={project.id} project={project} agents={agents} onOpen={openTask} />;
-  else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents}
+  else if (page === "inbox") content = <Inbox key={project.id} project={project}
+    agents={agents.filter(agent => agent.owner.id === identity.id && agent.enrolled)} onOpen={openTask} />;
+  else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} identity={identity} access={access}
     refresh={boardRefresh} settings={activeColumns?.settings}
     readyQuery={activeColumns?.query === boardQuery ? boardQuery : undefined} onQueryChange={updateBoardQuery}
     settingsFailure={activeColumns?.failure} onRefresh={refreshBoard}
@@ -735,6 +793,8 @@ export default function App() {
       <p className="shell-nav-label">{t("Workspace", "Пространство")}</p>
       {navLink("board")}
       {navLink("inbox")}
+      {navLink("people")}
+      {navLink("agents")}
     </nav>
     <div className="shell-nav-divider" />
     <nav className="shell-project-nav" aria-label={t("Projects", "Проекты")}>
@@ -822,7 +882,7 @@ export default function App() {
       </header>
       <main className={`shell-main${firstRun ? " shell-main-first" : ""}`} id="main-content" tabIndex={-1}>
         {page === "board" || firstRun ? <>
-          {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
+          {(error || accessError) && <p className="error shell-refresh-error" role="alert">{error || accessError}</p>}
           {content}
         </> : <div className="shell-secondary">
           <header className="shell-heading">
@@ -837,15 +897,20 @@ export default function App() {
               <Icon name="add" /> {t("New project", "Новый проект")}
             </Button>}
           </header>
-          {error && <p className="error shell-refresh-error" role="alert">{error}</p>}
+          {(error || accessError) && <p className="error shell-refresh-error" role="alert">{error || accessError}</p>}
           {content}
         </div>}
       </main>
     </div>
     {editor && <ProjectDialog editor={editor} onClose={() => editProject(null)}
       onSaved={saved => savedProject(saved, editor.action === "create")} />}
+    {accessProject && accessDialog && <ProjectAccessDialog key={accessProject.id} project={accessProject} access={accessDialog}
+      people={identity.role === "admin" ? people : []} onClose={() => setAccessId(null)} onChanged={value => {
+        setDirectory(current => ({ ...current, [accessProject.id]: value }));
+        onWorkspaceChanged();
+      }}/>}
     {!editor && task && project && task.projectId === project.id && <ChangeTargetContext.Provider value={task.target ?? null}>
-      <TaskCard key={JSON.stringify([task.id, task.target, task.requestedTransition?.id])} project={project} agents={agents}
+      <TaskCard key={JSON.stringify([task.id, task.target, task.requestedTransition?.id])} project={project} identity={identity} access={access}
         settings={activeColumns?.settings} settingsFailure={activeColumns?.failure} onReloadColumns={refreshBoard}
         taskId={task.id} requestedTransition={task.requestedTransition} navigationGuard={taskNavigation}
         onClose={() => setTask(null)} onChanged={refreshBoard} />

@@ -55,6 +55,12 @@ test('project menu supports keyboard dismissal, rename, archive and restore', as
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expect(board.getByRole('button', { name: task.title })).toBeVisible();
   await expect(board.getByRole('button', { name: 'Новая задача' })).toHaveCount(0);
+  await expect(board.getByRole('button', { name: 'Колонки', exact: true })).toBeVisible();
+  await board.getByRole('button', { name: 'Колонки', exact: true }).click();
+  const columns = page.getByRole('dialog', { name: 'Доска и статусы' });
+  await expect(columns.getByText('Архивный проект · только чтение', { exact: true })).toBeVisible();
+  await expect(columns.getByRole('button', { name: 'Сохранить колонки' })).toHaveCount(0);
+  await columns.getByRole('button', { name: 'Закрыть колонки' }).click();
 
   await page.getByRole('link', { name: 'Проекты', exact: true }).click();
   await archivedProject.getByRole('button', { name: 'Восстановить' }).click();

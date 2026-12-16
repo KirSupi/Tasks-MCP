@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Archive, CalendarDays, Columns2, Ellipsis, Filter, Plus, Search, SlidersHorizontal, UserRound, X } from 'lucide-react';
-import type { BoardColumn, BoardStatuses, TaskStatus } from '../src/contracts.js';
+import type { BoardColumn, BoardStatuses, Person, ProjectAccess, TaskStatus } from '../src/contracts.js';
 import { api, ApiError, toLocal } from './api.js';
-import type { Agent, Project } from './api.js';
+import type { Project } from './api.js';
+import { AssigneeMark, AssigneePicker, assigneeName, participantName } from './AssigneePicker.js';
 import BoardColumns from './BoardColumns.js';
 import { behaviorLabel, columnLabel, ColumnIcon, defaultColumn } from './board-statuses.js';
 import { Button } from './components/ui/button.js';
@@ -16,15 +17,14 @@ import './board.css';
 
 const assigneeVisibilityKey = 'tasks-mcp.board.show-assignees';
 
-function readAssigneeVisibility() {
+function readAssigneeVisibility(identity: Person) {
   try {
-    return localStorage.getItem(assigneeVisibilityKey) === 'true';
+    const scoped = localStorage.getItem(`${assigneeVisibilityKey}.${identity.id}`);
+    return (scoped ?? (identity.role === 'admin' ? localStorage.getItem(assigneeVisibilityKey) : null)) === 'true';
   } catch {
     return false;
   }
 }
-
-let showAssigneesPreference = readAssigneeVisibility();
 
 type Task = {
   id: string;
@@ -52,7 +52,8 @@ type Query = {
 type Props = {
   project: Project;
   alternateMark: boolean;
-  agents: Agent[];
+  identity: Person;
+  access?: ProjectAccess;
   refresh: number;
   settings?: BoardStatuses;
   settingsFailure?: unknown;
@@ -155,7 +156,7 @@ function PageControls({ state, onLoad }: { state?: PageState; onLoad: (cursor?: 
   );
 }
 
-function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string; onOpen: () => void }) {
+function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: React.ReactNode; onOpen: () => void }) {
   const overdue = task.due_at && task.status !== 'done' && Date.parse(task.due_at) < Date.now();
   const local = task.due_at ? toLocal(task.due_at) : '';
   // toLocal already applies the configured time zone.
@@ -188,8 +189,8 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
               <span>
                 <time dateTime={task.due_at ?? undefined}>
                   {date.toLocaleString(locale(), {
-                    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
-                  })}
+                     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+                   })}
                 </time>
                 {overdue && <>{' '}<span className="board-due-overdue">
                   <span aria-hidden="true">· </span><span>{t('Overdue', 'Просрочено')}</span>
@@ -197,11 +198,7 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
               </span>
             </span>
           )}
-          {assignee && (
-            <span className="board-assignee" title={assignee}>
-              <UserRound aria-hidden="true" size={12} /><span>{assignee}</span>
-            </span>
-          )}
+          {assignee}
         </div>
       )}
     </>
@@ -212,18 +209,18 @@ export default function Board(props: Props) {
   return <ProjectBoard key={props.project.id} {...props} />;
 }
 
-function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, readyQuery, onQueryChange, onRefresh,
+function ProjectBoard({ project, alternateMark, identity, access, refresh, settings, settingsFailure, readyQuery, onQueryChange, onRefresh,
   getProjectDialogGeneration, onOpen, onCreate }: Props) {
   useLanguage();
   const [archive, setArchive] = useState(false);
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
-  const [showAssignees, setShowAssignees] = useState(showAssigneesPreference);
+  const [showAssignees, setShowAssignees] = useState(() => readAssigneeVisibility(identity));
   const [assigneeId, setAssigneeId] = useState('');
   const [columnFilter, setColumnFilter] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ number: number; destination: BoardColumn | 'restore' } | null>(null);
+  const [notice, setNotice] = useState<{ number: number; destination: BoardColumn | 'restore' | 'assign' } | null>(null);
   const [actionError, setActionError] = useState<(RequestError & { taskId?: string }) | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [columnsEditor, setColumnsEditor] = useState<'edit' | 'quick'>();
@@ -235,8 +232,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const heading = useRef<HTMLHeadingElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const boardScroll = useRef<HTMLDivElement>(null);
-  const projectAgents = agents.filter(agent => agent.project_ids.includes(project.id));
-  const selectedAssignee = assigneeId === 'unassigned' || projectAgents.some(agent => agent.id === assigneeId)
+  const participants = access?.participants ?? [];
+  const capabilities = access?.capabilities;
+  const selectedAssignee = assigneeId === 'unassigned' || participants.some(actor => actor.id === assigneeId)
     ? assigneeId : '';
   const normalizedSearch = search.trim().replace(/^#(?=\d+$)/, '');
   const query: Query = { project_id: project.id };
@@ -264,7 +262,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const loaded = scopes.reduce((total, scope) => total + (pages[scope]?.page?.items.length ?? 0), 0);
   const partial = scopes.some(scope => pages[scope]?.page?.next_cursor);
   const fullyLoaded = scopes.length > 0 && scopes.every(scope => pages[scope]?.page && !pages[scope]?.error);
-  const addColumn = !project.archived && !archive && !status;
+  const canViewBoardSettings = !!capabilities?.manage_board;
+  const canArchiveTasks = !project.archived && !!capabilities?.archive_tasks;
+  const addColumn = canViewBoardSettings && !project.archived && !archive && !status;
 
   useEffect(() => {
     onQueryChange(queryKey);
@@ -317,9 +317,16 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
     onCreate();
   }
 
-  async function changeTask(task: Task, destination: BoardColumn | 'restore') {
-    if (project.archived || actionPending.current
-      || (destination !== 'restore' && (task.column_id ?? task.status) === destination.id)) return;
+  function canMove(task: Task, destination: BoardColumn) {
+    return !project.archived && !!capabilities && (task.column_id ?? task.status) !== destination.id
+      && (capabilities.approve_tasks || (task.status !== 'done' && destination.status !== 'done'));
+  }
+
+  async function changeTask(task: Task, destination: BoardColumn | 'restore' | 'assign', assigneeId?: string | null) {
+    if (project.archived || actionPending.current) return;
+    if (destination === 'restore' && !canArchiveTasks) return;
+    if (destination === 'assign' && (!capabilities?.assign_tasks || (task.status === 'done' && !capabilities.approve_tasks))) return;
+    if (typeof destination !== 'string' && !canMove(task, destination)) return;
     const scope = current.current;
     const modalAtStart = modalGeneration.current;
     const origin = document.activeElement;
@@ -330,7 +337,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
     setActionError(null);
     let requestLanguage = language();
     try {
-      if (destination !== 'restore' && destination.status === 'review' && task.status !== 'review') {
+      if (typeof destination !== 'string' && destination.status === 'review' && task.status !== 'review') {
         const projectDialogAtStart = getProjectDialogGeneration();
         const { terms } = await api<{ terms: { criteria: { id: string }[] } }>('task_get', {
           project_id: project.id,
@@ -344,6 +351,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
       }
       requestLanguage = language();
       if (destination === 'restore') await api('task_archive', { ...args, archived: false });
+      else if (destination === 'assign') await api('task_update', { ...args, patch: { assignee_id: assigneeId } });
       else await api('task_move', { ...args, status: destination.status, column_id: destination.id });
       if (current.current !== scope) return;
       setNotice({ number: task.number, destination });
@@ -358,7 +366,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
       actionPending.current = false;
       if (current.current === scope) setPending(null);
     }
-    if (modalGeneration.current === modalAtStart
+    if (destination !== 'assign' && modalGeneration.current === modalAtStart
       && (document.activeElement === origin || document.activeElement === document.body)) heading.current?.focus();
     onRefresh();
   }
@@ -385,21 +393,25 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
 
   function toggleAssignees() {
     const next = !showAssignees;
-    showAssigneesPreference = next;
     setShowAssignees(next);
     if (!next) setAssigneeId('');
     try {
-      localStorage.setItem(assigneeVisibilityKey, String(next));
+      localStorage.setItem(`${assigneeVisibilityKey}.${identity.id}`, String(next));
     } catch {
       // Keep the choice for this visit when storage is unavailable.
     }
   }
 
-  function assignee(task: Task) {
+  function assignee(task: Task, readOnly = false) {
     if (!showAssignees) return undefined;
-    if (!task.assignee_id) return t('Unassigned', 'Не назначен');
-    return agents.find(agent => agent.id === task.assignee_id)?.name
-      ?? t('Unavailable assignee', 'Недоступный исполнитель');
+    const participant = participants.find(actor => actor.id === task.assignee_id);
+    const name = assigneeName(task.assignee_id, participants);
+    if (archive || readOnly || project.archived || !capabilities?.assign_tasks || (task.status === 'done' && !capabilities.approve_tasks)) {
+      return <span className="board-assignee" title={name}><AssigneeMark participant={participant}/><span>{name}</span></span>;
+    }
+    return <AssigneePicker className="board-assignment-trigger" identity={identity} participants={participants}
+      value={task.assignee_id} disabled={!!pending} onChange={id => { void changeTask(task, 'assign', id); }}
+      label={t(`Assign ${task.title}: ${name}`, `Назначить исполнителя — ${task.title}: ${name}`)}/>;
   }
 
   const assigneeToggleLabel = t('Show assignees', 'Показывать исполнителей');
@@ -425,7 +437,8 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
           <div className="board-heading-text">
             <h1 ref={heading} tabIndex={-1} title={project.name}>{project.name}</h1>
             <p>{project.archived ? t('Archived project · read-only', 'Архивный проект · только чтение')
-              : t('Project workspace', 'Рабочее пространство проекта')}</p>
+               : access ? t(`Owner: ${access.owner.name}`, `Владелец: ${access.owner.name}`)
+                 : t('Project workspace', 'Рабочее пространство проекта')}</p>
           </div>
           {!project.archived && !archive && <Button className="board-create" onClick={createTask}>
             <Plus aria-hidden="true" /> {t('New task', 'Новая задача')}
@@ -469,7 +482,14 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                     <select className="field" value={selectedAssignee} onChange={event => setAssigneeId(event.target.value)}>
                       <option value="">{t('All assignees', 'Все исполнители')}</option>
                       <option value="unassigned">{t('Unassigned', 'Не назначен')}</option>
-                      {projectAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                       <optgroup label={t('People', 'Люди')}>
+                         {participants.filter(actor => actor.role !== 'agent').map(actor => <option key={actor.id} value={actor.id}>
+                           {actor.id === identity.id ? t(`Me · ${actor.name}`, `Я · ${actor.name}`) : actor.name}
+                         </option>)}
+                       </optgroup>
+                       <optgroup label={t('AI agents', 'ИИ-агенты')}>
+                         {participants.filter(actor => actor.role === 'agent').map(actor => <option key={actor.id} value={actor.id}>{participantName(actor)}</option>)}
+                       </optgroup>
                     </select>
                   </label>
                 )}
@@ -494,7 +514,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                 </DropdownMenuCheckboxItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {!project.archived && <Button variant="outline" onClick={() => {
+             {canViewBoardSettings && <Button variant="outline" onClick={() => {
               modalGeneration.current += 1;
               setColumnsEditor('edit');
             }}>
@@ -507,7 +527,8 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
       <div className="board-feedback" aria-live="polite" role="status">
         {notice && (notice.destination === 'restore'
           ? t(`Task #${notice.number} restored`, `Задача #${notice.number} восстановлена`)
-          : t(`Task #${notice.number} moved to “${nameOf(notice.destination)}”`,
+           : notice.destination === 'assign' ? t(`Assignment updated for task #${notice.number}`, `Исполнитель задачи #${notice.number} обновлён`)
+             : t(`Task #${notice.number} moved to “${nameOf(notice.destination)}”`,
             `Задача #${notice.number} перемещена в колонку «${nameOf(notice.destination)}»`))}
       </div>
       {actionError && (
@@ -551,7 +572,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                     {column && <ColumnIcon icon={column.icon} color={column.color} />}
                     <span title={column && nameOf(column)}>{column ? nameOf(column) : behaviorLabel(task.status)}</span>
                   </span>
-                  {!project.archived && (
+                   {canArchiveTasks && (
                      <Button variant="outline" disabled={!!pending} onClick={() => void changeTask(task, 'restore')}>
                       {pending === task.id ? t('Restoring…', 'Восстановление…') : t('Restore', 'Восстановить')}
                      </Button>
@@ -576,8 +597,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                 style={{ '--board-column-color': column.color } as CSSProperties}
                 data-drop-target={dropTarget === column.id}
                 onDragOver={event => {
-                  if (project.archived || !dragged.current
-                    || (dragged.current.column_id ?? dragged.current.status) === column.id || actionPending.current) return;
+                   if (!dragged.current || !canMove(dragged.current, column) || actionPending.current) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = 'move';
                   setDropTarget(column.id);
@@ -607,13 +627,14 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                 </header>
                 {items.length > 0 && (
                    <ul className="board-cards" role="list">
-                    {items.map(task => (
-                       <li key={task.id} className="board-card" draggable={!project.archived && !pending}
+                    {items.map(task => {
+                      const destinations = enabled.filter(item => canMove(task, item));
+                      return <li key={task.id} className="board-card" draggable={destinations.length > 0 && !pending}
                         onPointerDown={event => {
                           dragBlocked.current = event.target instanceof Element && !!event.target.closest('[data-card-action]');
                         }}
                         onDragStart={event => {
-                          if (project.archived || actionPending.current || dragBlocked.current) {
+                           if (!destinations.length || actionPending.current || dragBlocked.current) {
                             event.preventDefault();
                             return;
                           }
@@ -623,7 +644,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                         }}
                         onDragEnd={clearDrag}>
                          <TaskDetails task={task} assignee={assignee(task)} onOpen={() => openTask(task.id)} />
-                         {!project.archived && <DropdownMenu>
+                          {destinations.length > 0 && <DropdownMenu>
                            <DropdownMenuTrigger asChild>
                              <Button variant="ghost" size="icon" className="board-card-action" data-card-action=""
                                disabled={!!pending} title={t('Move task', 'Переместить задачу')}
@@ -633,15 +654,15 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                            </DropdownMenuTrigger>
                            <DropdownMenuContent align="end">
                              <DropdownMenuLabel>{t('Move to', 'Переместить в')}</DropdownMenuLabel>
-                              {enabled.filter(item => item.id !== (task.column_id ?? task.status)).map(item => (
-                                <DropdownMenuItem key={item.id} onSelect={() => void changeTask(task, item)}>
-                                  <ColumnIcon icon={item.icon} color={item.color} /> <span className="board-move-label">{nameOf(item)}</span>
-                               </DropdownMenuItem>
-                             ))}
+                               {destinations.map(item => (
+                                 <DropdownMenuItem key={item.id} onSelect={() => void changeTask(task, item)}>
+                                   <ColumnIcon icon={item.icon} color={item.color} /> <span className="board-move-label">{nameOf(item)}</span>
+                                </DropdownMenuItem>
+                               ))}
                            </DropdownMenuContent>
                          </DropdownMenu>}
                       </li>
-                    ))}
+                    })}
                   </ul>
                 )}
                 {!items.length && state?.page && <div className="board-column-empty">
@@ -665,7 +686,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
           {t(`${loaded}${partial ? '+' : ''} ${loaded === 1 && !partial ? 'task' : 'tasks'}`, `Задач: ${loaded}${partial ? '+' : ''}`)}
         </span>}
       </footer>
-      {columnsEditor && <BoardColumns project={project} quick={columnsEditor === 'quick'}
+       {columnsEditor && canViewBoardSettings && <BoardColumns project={project} quick={!project.archived && columnsEditor === 'quick'}
         onClose={() => setColumnsEditor(undefined)} onSaved={onRefresh} onReloaded={onRefresh} />}
     </section>
   );

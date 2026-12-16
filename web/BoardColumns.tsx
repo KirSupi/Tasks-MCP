@@ -109,14 +109,15 @@ export default function BoardColumns({ project, projects, quick = false, onClose
           <strong title={project?.name}>{project?.name}</strong>
         </div>}
       </div>
-      <ColumnDraft key={scope} projectId={scopedProject?.id} adding={adding} setAdding={setAdding}
+      <ColumnDraft key={scope} projectId={scopedProject?.id} readOnly={scopedProject?.archived ?? false} adding={adding} setAdding={setAdding}
         pending={pending} onSaved={onSaved} onReloaded={onReloaded} onClose={onClose} />
     </SheetContent>
   </Sheet>;
 }
 
-function ColumnDraft({ projectId, adding, setAdding, pending, onSaved, onReloaded, onClose }: {
+function ColumnDraft({ projectId, readOnly, adding, setAdding, pending, onSaved, onReloaded, onClose }: {
   projectId?: string;
+  readOnly: boolean;
   adding: boolean;
   setAdding: (value: boolean) => void;
   pending: { current: boolean };
@@ -252,7 +253,14 @@ function ColumnDraft({ projectId, adding, setAdding, pending, onSaved, onReloade
         </Button>}
       </div>}
       {!settings && failure == null && <p className="muted" role="status">{t('Loading columns…', 'Загрузка колонок…')}</p>}
-      {settings && !proposal && <>
+      {settings && readOnly && <div className="columns-list">
+        <p className="muted">{t('Archived project · read-only', 'Архивный проект · только чтение')}</p>
+        {columns.map(column => <div className="columns-inheritance" key={column.id}>
+          <div className="row"><ColumnIcon icon={column.icon} color={column.color}/><strong>{label(column)}</strong></div>
+          <small className="muted">{behaviorLabel(column.status)}{!column.enabled && t(' · Disabled', ' · Отключена')}</small>
+        </div>)}
+      </div>}
+      {settings && !readOnly && !proposal && <>
         <div className="columns-inheritance">
           <div>
             <strong>{projectId ? settings.inherited ? t('Inherits global defaults', 'Наследует общие настройки')
@@ -391,14 +399,14 @@ function ColumnDraft({ projectId, adding, setAdding, pending, onSaved, onReloade
         if (!proposal) { onClose(); return; }
         setProposal(undefined);
         if (!stale) setFailure(undefined);
-      }}>{proposal ? t('Back', 'Назад') : t('Cancel', 'Отмена')}</Button>
-      {proposal ? <Button onClick={confirm} disabled={busy || stale || remapsChanged
+       }}>{proposal ? t('Back', 'Назад') : readOnly ? t('Close', 'Закрыть') : t('Cancel', 'Отмена')}</Button>
+       {!readOnly && (proposal ? <Button onClick={confirm} disabled={busy || stale || remapsChanged
         || proposal.result.affected.some(impact => !replacements[impact.column_id])}>
         {reset ? t('Confirm reset', 'Подтвердить сброс') : proposal.result.affected.length
           ? t('Confirm move', 'Подтвердить перенос') : t('Save columns', 'Сохранить колонки')}
       </Button> : <Button ref={saveButton} onClick={save} disabled={busy || stale || !dirty || adding}>
         {t('Save columns', 'Сохранить колонки')}
-      </Button>}
+       </Button>)}
     </footer>
   </>;
 }

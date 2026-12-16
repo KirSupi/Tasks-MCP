@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { GitBranch, History as HistoryIcon, MessagesSquare } from "lucide-react";
 import { api } from "./api.js";
-import type { Agent, Project } from "./api.js";
+import type { Person, Principal, Project } from "../src/contracts.js";
 import { useChangeTarget } from "./ChangeTarget.js";
-import { authorLabel, PageControls, PanelInputError, PanelTime, usePanelAction, usePanelDraft, usePanelIdentity, usePanelList, usePanelTarget, useRequestId } from "./Collaboration.js";
-import type { PanelChanges, Principal, Scope } from "./Collaboration.js";
+import { PageControls, PanelInputError, PanelTime, usePanelAction, usePanelDraft, usePanelList, usePanelTarget, useRequestId } from "./Collaboration.js";
+import type { PanelChanges, Scope } from "./Collaboration.js";
 import { Button } from "./components/ui/button.js";
 import { Input } from "./components/ui/input.js";
 import { t } from "./i18n.js";
@@ -31,7 +31,7 @@ type Data = {
   code_refs: CodeRef[];
   terms: { revision: number };
 };
-type Props = PanelChanges & { project: Project; data: Data };
+type Props = PanelChanges & { project: Project; data: Data; identity: Person; label: Label; manage: boolean };
 type Label = (author: Principal) => string;
 type Editable = PanelChanges & { scope: Scope; writable: boolean; label: Label };
 
@@ -66,32 +66,15 @@ export default function ContextPanel(props: Props) {
   return <ContextContent key={`${props.project.id}/${props.data.task.id}`} {...props} />;
 }
 
-function ContextContent({ project, data, ...changes }: Props) {
+function ContextContent({ project, data, identity, label, manage, ...changes }: Props) {
   const { task } = data;
   const scope = { project_id: project.id, task_id: task.id };
-  const identity = usePanelIdentity();
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const actor = identity.identity;
-  const isAdmin = actor?.role === "admin";
-  useEffect(() => {
-    if (!isAdmin) return;
-    let current = true;
-    api<{ items: Agent[] }>("agents_list").then(({ items }) => {
-      if (current) setAgents(items);
-    }).catch(() => { /* Author IDs still identify records when names are unavailable. */ });
-    return () => { current = false; };
-  }, [isAdmin]);
-  const label: Label = author => authorLabel(author, agents, actor);
   const readOnly = project.archived || task.archived;
-  const writable = !readOnly && task.status !== "done" && !!actor && (isAdmin || task.assignee_id === actor.id);
+  const writable = !readOnly && task.status !== "done" && (manage || task.assignee_id === identity.id);
   const editable = { scope, writable, label, ...changes };
 
   return <div className="task-panels">
     {readOnly && <p className="task-panels-note">{t("Archived · read-only", "Архив · только просмотр")}</p>}
-    {!readOnly && task.status !== "done" && identity.error && <div className="row task-panels-actions">
-      <span className="error" role="alert">{identity.error}</span>
-      <Button variant="outline" onClick={identity.retry}>{t("Retry access check", "Повторить проверку доступа")}</Button>
-    </div>}
     <Handoffs {...editable} latest={data.latest_handoff} />
     <CodeRefs {...editable} refs={data.code_refs} />
     <History scope={scope} revision={data.terms.revision} version={task.version} latest={data.latest_review} label={label} />

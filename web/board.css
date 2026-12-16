@@ -316,3 +316,16 @@
   .board-column-heading { height: 42px; }
   .board-scroll { min-height: 130px; }
 }
+.board-card .board-assignment-trigger {
+  position: relative;
+  z-index: 2;
+  min-height: 25px;
+  padding: 0 6px 0 3px;
+  background: transparent;
+  border-color: var(--line);
+  font-size: .75rem;
+}
+
+.board-card .board-assignment-trigger:hover {
+  background: var(--unread-surface);
+}

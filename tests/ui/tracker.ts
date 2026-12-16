@@ -56,10 +56,10 @@ type AgentTools = {
   expectError(name: string, args: Record<string, unknown>, code: string): Promise<void>;
 };
 
-export async function asAgent(baseURL: string, agent: Agent, use: (tools: AgentTools) => Promise<void>) {
+export async function asAgent(baseURL: string, agent: Agent, use: (tools: AgentTools) => Promise<void>, credential?: string) {
   const client = new Client({ name: 'tasks-mcp-ui', version: '1.0.0' });
   const transport = new StreamableHTTPClientTransport(new URL('/mcp', baseURL), {
-    requestInit: { headers: { 'X-Agent-Id': agent.id } },
+    requestInit: { headers: credential ? { Authorization: `Bearer ${credential}` } : { 'X-Agent-Id': agent.id } },
   });
   try {
     await client.connect(transport);

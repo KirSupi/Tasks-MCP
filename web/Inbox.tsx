@@ -27,7 +27,7 @@ const eventNames: Record<string, [string, string]> = {
   assigned: ['Task assigned', 'Задача назначена'],
   unassigned: ['Task unassigned', 'Назначение снято'],
   terms_changed: ['Terms changed', 'Условия изменились'],
-  admin_comment: ['Administrator comment', 'Комментарий администратора'],
+  admin_comment: ['Comment', 'Комментарий'],
   agent_comment: ['Agent comment', 'Комментарий агента'],
   review_requested: ['Review requested', 'Задача передана на проверку'],
   status_changed: ['Status changed', 'Статус изменился'],
@@ -191,13 +191,13 @@ function ProjectInbox({ project, agents, onOpen }: InboxProps) {
 
   return <section className="workspace-admin workspace-admin-inbox" aria-label={t('Inbox', 'Входящие')}>
     <div className="workspace-admin-filters" role="group" aria-label={t('Inbox controls', 'Управление входящими')}>
-      <label className="workspace-admin-field">
+      {recipients.length > 0 ? <label className="workspace-admin-field">
         {t('Recipient', 'Получатель')}
         <select className="ui-input" value={agentId} onChange={event => setSelectedAgent(event.target.value)}>
           <option value="">{t('My inbox', 'Мои входящие')}</option>
           {recipients.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
-      </label>
+      </label> : <strong className="workspace-admin-field">{t('My inbox', 'Мои входящие')}</strong>}
       <label className="workspace-admin-field">
         {t('Show', 'Показать')}
         <select className="ui-input" value={unreadOnly ? 'unread' : 'all'} onChange={event => setUnreadOnly(event.target.value === 'unread')}>

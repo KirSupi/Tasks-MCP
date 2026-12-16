@@ -104,7 +104,7 @@ test('the authentication flow restores dialog focus and supports signing in by k
   await page.getByRole('combobox', { name: 'Language' }).selectOption('ru');
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Вход в Tasks MCP' })).toBeVisible();
-  const login = page.getByLabel('Ключ администратора', { exact: true });
+  const login = page.getByLabel('Личный ключ', { exact: true });
   await expect(login).toBeFocused();
   await login.fill('invalid');
   await login.press('Enter');

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Copy, Plus } from 'lucide-react';
-import { api, ApiError, toLocal, uuid, type Agent, type Project } from './api.js';
+import { api, ApiError, toLocal, uuid, type Project } from './api.js';
+import type { Agent, AgentConnection, CreatedKey, KeyInfo, ManagedAgent, Person, Principal } from '../src/contracts.js';
 import Appearance from './Appearance.js';
 import BoardColumns, { columnsEditorLabel } from './BoardColumns.js';
 import { Button } from './components/ui/button.js';
@@ -9,10 +10,7 @@ import { Input } from './components/ui/input.js';
 import { language, locale, t } from './i18n.js';
 import './settings.css';
 
-type Props = { projects: Project[]; agents: Agent[]; onChanged: () => void };
-type Principal = { id: string; role: 'admin' | 'agent' };
-type KeyInfo = { id: string; name: string; owner: Principal; created_at: string; revoked_at: string | null };
-type NewKey = KeyInfo & { secret: string };
+type Props = { projects: Project[]; onChanged: () => void; people: Person[]; identity: Person; authEnabled: boolean; agents: ManagedAgent[] };
 type PreferencesData = { timezone: string; max_file_bytes: number; auth_enabled: boolean };
 type Issue = { cause: unknown; requestedLanguage: ReturnType<typeof language> } | [string, string];
 
@@ -30,7 +28,7 @@ function keyDate(iso: string) {
     : new Date(`${local}Z`).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 }
 
-function Modal({ title, description, children, onClose, busy = false, returnFocus }: {
+export function Modal({ title, description, children, onClose, busy = false, returnFocus }: {
   title: string;
   description: string;
   children: ReactNode;
@@ -54,23 +52,65 @@ function Modal({ title, description, children, onClose, busy = false, returnFocu
   </Dialog>;
 }
 
-function NewAgent({ onChanged }: Pick<Props, 'onChanged'>) {
+function OwnerSelect({ people, identity, value, onChange, disabled }: Pick<Props, 'people' | 'identity'> & {
+  value: string; onChange: (value: string) => void; disabled: boolean;
+}) {
+  if (identity.role !== 'admin' || !people.some(person => person.id !== identity.id)) return null;
+  return <label className="workspace-admin-field">{t('Agent owner', 'Владелец агента')}
+    <select className="ui-input" value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>
+      {people.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+    </select>
+  </label>;
+}
+
+function GrantFields({ projects, mode, selected, disabled, onMode, onSelection }: {
+  projects: Project[]; mode: ManagedAgent['grant_mode']; selected: string[]; disabled: boolean;
+  onMode: (value: ManagedAgent['grant_mode']) => void; onSelection: (ids: string[]) => void;
+}) {
+  return <>
+    <label className="workspace-admin-field">{t('Access scope', 'Область доступа')}
+      <select className="ui-input" disabled={disabled} value={mode}
+        onChange={event => onMode(event.target.value === 'all' ? 'all' : 'selected')}>
+        <option value="selected">{t('Selected projects', 'Выбранные проекты')}</option>
+        <option value="all">{t('All owner projects', 'Все проекты владельца')}</option>
+      </select>
+    </label>
+    {mode === 'all' ? <p className="muted">{t('Includes projects the owner can access now or in the future.', 'Включает проекты, доступные владельцу сейчас и в будущем.')}</p>
+      : <fieldset className="workspace-admin-permissions" disabled={disabled}>
+        <legend>{t('Projects the agent can access', 'Доступные агенту проекты')}</legend>
+        {projects.length === 0 && <p className="muted">{t('No projects to choose from.', 'Нет проектов для выбора.')}</p>}
+        {projects.map(project => <label key={project.id} className="workspace-admin-check">
+          <input type="checkbox" checked={selected.includes(project.id)} onChange={event => {
+            onSelection(event.target.checked ? [...selected, project.id] : selected.filter(id => id !== project.id));
+          }}/>
+          <span>{project.name}{project.archived && <small className="muted">{t(' · archived', ' · архив')}</small>}</span>
+        </label>)}
+      </fieldset>}
+  </>;
+}
+
+function NewAgent({ onChanged, identity, people }: Pick<Props, 'onChanged' | 'identity' | 'people'>) {
   const [name, setName] = useState('');
   const [result, setResult] = useState<Agent | null>(null);
   const [error, setError] = useState<Issue | null>(null);
   const [busy, setBusy] = useState(false);
-  const attempt = useRef<{ name: string; id: string } | null>(null);
+  const [ownerId, setOwnerId] = useState(identity.id);
+  const attempt = useRef<{ name: string; ownerId: string; id: string } | null>(null);
 
   async function create() {
     const trimmed = name.trim();
     if (!trimmed || busy) return;
-    if (attempt.current?.name !== trimmed) attempt.current = { name: trimmed, id: uuid() };
+    if (attempt.current?.name !== trimmed || attempt.current.ownerId !== ownerId) {
+      attempt.current = { name: trimmed, ownerId, id: uuid() };
+    }
     setError(null);
     setResult(null);
     setBusy(true);
     const requestedLanguage = language();
     try {
-      const agent = await api<Agent>('agent_create', { request_id: attempt.current.id, name: trimmed });
+      const agent = await api<Agent>('agent_create', {
+        request_id: attempt.current.id, name: trimmed, ...(ownerId !== identity.id ? { owner_id: ownerId } : {}),
+      });
       setResult(agent);
       setName('');
       attempt.current = null;
@@ -84,6 +124,7 @@ function NewAgent({ onChanged }: Pick<Props, 'onChanged'>) {
 
   return <form className="workspace-admin-form" onSubmit={event => { event.preventDefault(); void create(); }}>
     <div className="workspace-admin-inline-form">
+      <OwnerSelect people={people} identity={identity} value={ownerId} onChange={setOwnerId} disabled={busy}/>
       <label className="workspace-admin-field">
         {t('Agent name', 'Имя агента')}
         <Input value={name} required maxLength={200} disabled={busy}
@@ -101,10 +142,12 @@ function NewAgent({ onChanged }: Pick<Props, 'onChanged'>) {
   </form>;
 }
 
-function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Props, 'projects' | 'onChanged'>) {
-  const [baseline, setBaseline] = useState<string[] | null>(null);
+function AgentAccess({ agent, projects, onChanged, connections }: { agent: ManagedAgent; connections: AgentConnection[] } & Pick<Props, 'projects' | 'onChanged'>) {
+  const [baseline, setBaseline] = useState<{ ids: string[]; mode: ManagedAgent['grant_mode'] } | null>(null);
   const [draft, setDraft] = useState<string[] | null>(null);
+  const [mode, setMode] = useState<ManagedAgent['grant_mode']>(agent.grant_mode);
   const [confirm, setConfirm] = useState(false);
+  const [revoke, setRevoke] = useState<AgentConnection | null>(null);
   const [error, setError] = useState<Issue | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string[] | null>(null);
@@ -112,11 +155,12 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
   const manageAccess = useRef<HTMLButtonElement>(null);
   const saveAccess = useRef<HTMLButtonElement>(null);
   const current = saved ?? agent.project_ids;
+  const shownProjects = agent.enrolled ? current : agent.selected_project_ids;
   const editing = baseline !== null;
-  const original = baseline ?? current;
+  const original = baseline?.ids ?? agent.selected_project_ids;
   const selected = draft ?? original;
-  const changed = selected.length !== original.length || selected.some(id => !original.includes(id));
-  const removed = original.filter(id => !selected.includes(id));
+  const changed = mode !== baseline?.mode || selected.length !== original.length || selected.some(id => !original.includes(id));
+  const removed = mode === 'selected' ? current.filter(id => !selected.includes(id)) : [];
   const removedNames = removed.map(id => projects.find(project => project.id === id)?.name ?? id).join(', ');
 
   useEffect(() => { setSaved(null); }, [agent.project_ids]);
@@ -127,20 +171,14 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
       'Доступ агента изменился. Обновите пространство, проверьте актуальный список проектов и внесите изменения заново.'];
     setBusy(true);
     setError(null);
-    let requestedLanguage = language();
+    const requestedLanguage = language();
     try {
-      const { items } = await api<{ items: Agent[] }>('agents_list');
-      const latest = items.find(item => item.id === agent.id)?.project_ids;
-      if (!latest || latest.length !== baseline.length || latest.some(id => !baseline.includes(id))) {
-        setConfirm(false);
-        setError(conflictMessage);
-        return;
-      }
-      requestedLanguage = language();
       const updated = await api<Agent>('agent_access_set', {
         agent_id: agent.id,
         project_ids: selected,
-        expected_project_ids: baseline,
+        grant_mode: mode,
+        expected_grant_mode: baseline.mode,
+        expected_project_ids: baseline.ids,
       });
       setSaved(updated.project_ids);
       setDraft(null);
@@ -168,10 +206,28 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
     }
   }
 
+  async function revokeConnection() {
+    if (!revoke || busy) return;
+    setBusy(true);
+    setError(null);
+    const requestedLanguage = language();
+    try {
+      await api('agent_connection_revoke', { connection_id: revoke.id });
+      setRevoke(null);
+      onChanged();
+    } catch (cause) {
+      setError({ cause, requestedLanguage });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <li className="workspace-admin-agent">
     <div className="workspace-admin-list-heading">
       <div>
         <strong>{agent.name}</strong>
+        <p className="muted">{t('Owner:', 'Владелец:')} {agent.owner.name}
+          {!agent.enrolled && <> · {t('Pending connection', 'Ожидает подключения')}</>}</p>
         <p className="muted workspace-admin-agent-id">{t('Agent ID:', 'ID агента:')} <code>{agent.id}</code></p>
       </div>
       <div className="workspace-admin-actions">
@@ -179,15 +235,17 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
           {copied ? t('ID copied', 'ID скопирован') : t('Copy ID', 'Скопировать ID')}
         </Button>
         <Button variant="outline" ref={manageAccess} aria-expanded={editing} disabled={busy} onClick={() => {
-          setBaseline(editing ? null : current);
+          setBaseline(editing ? null : { ids: agent.selected_project_ids, mode: agent.grant_mode });
+          setMode(agent.grant_mode);
           setDraft(null);
           setError(null);
         }}>{editing ? t('Cancel', 'Отмена') : t('Manage access', 'Настроить доступ')}</Button>
       </div>
     </div>
     {!editing && <div className="workspace-admin-tags">
-      {current.length === 0 && <span className="muted">{t('No project access', 'Нет доступа к проектам')}</span>}
-      {current.map(id => {
+      {agent.grant_mode === 'all' && <span className="shell-status" data-tone="accent">{t('All owner projects', 'Все проекты владельца')}</span>}
+      {shownProjects.length === 0 && agent.grant_mode === 'selected' && <span className="muted">{t('No project access', 'Нет доступа к проектам')}</span>}
+      {shownProjects.map(id => {
         const project = projects.find(item => item.id === id);
         return <span className="workspace-admin-tag" key={id}>{project?.name ?? id}{project?.archived && t(' · archived', ' · архив')}</span>;
       })}
@@ -201,23 +259,30 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
         void save();
       }
     }}>
-      <fieldset className="workspace-admin-permissions" disabled={busy}>
-        <legend>{t('Projects the agent can access', 'Доступные агенту проекты')}</legend>
-        {projects.length === 0 && <p className="muted">{t('No projects to choose from.', 'Нет проектов для выбора.')}</p>}
-        {projects.map(project => <label key={project.id} className="workspace-admin-check">
-          <input type="checkbox" checked={selected.includes(project.id)} onChange={event => {
-            setDraft(event.target.checked ? [...selected, project.id] : selected.filter(id => id !== project.id));
-          }}/>
-          <span>{project.name}{project.archived && <small className="muted">{t(' · archived', ' · архив')}</small>}</span>
-        </label>)}
-      </fieldset>
+      <GrantFields projects={projects} mode={mode} selected={selected} disabled={busy} onMode={setMode} onSelection={setDraft}/>
       <div className="workspace-admin-actions">
         <Button ref={saveAccess} type="submit" disabled={busy || !changed}>
           {busy ? t('Saving…', 'Сохранение…') : t('Save access', 'Сохранить доступ')}
         </Button>
       </div>
     </form>}
-    {!confirm && error && <p className="error" role="alert">{errorMessage(error)}</p>}
+    {connections.map(connection => <div className="workspace-admin-list-heading" key={connection.id}>
+      <small className="muted">{connection.revoked_at ? t('Connection revoked', 'Подключение отозвано') : t('Connection issued', 'Подключение создано')}
+        {' · '}{keyDate(connection.revoked_at ?? connection.created_at)}</small>
+      {!connection.revoked_at && <Button variant="outline" disabled={busy} onClick={() => { setError(null); setRevoke(connection); }}>
+        {t('Revoke connection', 'Отозвать подключение')}
+      </Button>}
+    </div>)}
+    {!confirm && !revoke && error && <p className="error" role="alert">{errorMessage(error)}</p>}
+    {revoke && <Modal title={t('Revoke connection?', 'Отозвать подключение?')}
+      description={t('The client will be disconnected. Any separate keys for this agent will still work.', 'Клиент будет отключён. Отдельные ключи этого агента останутся действующими.')}
+      onClose={() => setRevoke(null)} busy={busy} returnFocus={() => manageAccess.current}>
+      {error && <p className="error" role="alert">{errorMessage(error)}</p>}
+      <div className="workspace-admin-actions">
+        <Button variant="outline" disabled={busy} onClick={() => setRevoke(null)}>{t('Cancel', 'Отмена')}</Button>
+        <Button variant="destructive" disabled={busy} onClick={() => { void revokeConnection(); }}>{t('Revoke connection', 'Отозвать подключение')}</Button>
+      </div>
+    </Modal>}
     {confirm && <Modal title={t('Revoke project access?', 'Отозвать доступ к проектам?')}
       description={t(`Agent “${agent.name}” will lose access to these projects: ${removedNames}.`, `Агент «${agent.name}» потеряет доступ к проектам: ${removedNames}.`)}
       onClose={() => setConfirm(false)} busy={busy} returnFocus={() => saveAccess.current ?? manageAccess.current}>
@@ -233,12 +298,16 @@ function AgentAccess({ agent, projects, onChanged }: { agent: Agent } & Pick<Pro
   </li>;
 }
 
-function SecretDialog({ secret, onClose, returnFocus }: {
-  secret: NewKey; onClose: () => void; returnFocus: () => HTMLElement | null;
+export function SecretDialog({ secret, onClose, returnFocus, connection = false }: {
+  secret: { name: string; secret: string }; onClose: () => void; returnFocus: () => HTMLElement | null; connection?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [shown, setShown] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (copyFailed && shown) input.current?.select();
+  }, [copyFailed, shown]);
 
   async function copy() {
     try {
@@ -246,35 +315,167 @@ function SecretDialog({ secret, onClose, returnFocus }: {
       setCopied(true);
       setCopyFailed(false);
     } catch {
-      input.current?.select();
+      setShown(true);
       setCopyFailed(true);
     }
   }
 
-  return <Modal title={t('Key created', 'Ключ создан')} onClose={onClose} returnFocus={returnFocus}
-    description={t(`Save the key “${secret.name}” somewhere safe. It’s only shown once.`, `Сохраните ключ «${secret.name}» в безопасном месте. Он показывается только сейчас.`)}>
+  return <Modal title={connection ? t('Connection created', 'Подключение создано') : t('Key created', 'Ключ создан')} onClose={onClose} returnFocus={returnFocus}
+    description={t(`Save “${secret.name}” somewhere safe. This credential is only shown once.`, `Сохраните ключ «${secret.name}» в безопасном месте. Он показывается только сейчас.`)}>
+    {connection && <>
+      <p className="muted">{t('In your client, add a Streamable HTTP MCP server. Use this URL and set the Authorization header to Bearer followed by the connection secret. The first connection registers this agent.', 'Добавьте в клиенте MCP-сервер с потоковым HTTP. Укажите этот URL и заголовок Authorization: Bearer и секрет подключения. Агент зарегистрируется при первом подключении.')}</p>
+      <label className="workspace-admin-field">{t('MCP server URL', 'URL сервера MCP')}
+        <Input value={new URL('/mcp', location.origin).href} readOnly onFocus={event => event.target.select()}/>
+      </label>
+    </>}
     <label className="workspace-admin-field">
-      {t('Secret key', 'Секретный ключ')}
-      <Input className="workspace-admin-secret" ref={input} value={secret.secret} readOnly
-        spellCheck={false} autoComplete="off" onFocus={event => event.target.select()}/>
+      {connection ? t('Connection secret', 'Секрет подключения') : t('Secret key', 'Секретный ключ')}
+      <Input className="workspace-admin-secret" ref={input} type={shown ? 'text' : 'password'} value={secret.secret} readOnly
+        spellCheck={false} autoComplete="off" onFocus={event => { if (shown) event.target.select(); }}/>
     </label>
     {copyFailed && <p className="error" role="alert">{t('Copy the selected key manually.', 'Скопируйте выделенный ключ вручную.')}</p>}
     <div className="workspace-admin-actions">
+      <Button variant="ghost" onClick={() => setShown(value => !value)} aria-pressed={shown}>{shown ? t('Hide secret', 'Скрыть секрет') : t('Reveal secret', 'Показать секрет')}</Button>
       <Button variant="outline" onClick={() => { void copy(); }}><Copy aria-hidden="true" />{copied ? t('Copied', 'Скопировано') : t('Copy key', 'Скопировать ключ')}</Button>
       <Button onClick={onClose}>{t('Close', 'Закрыть')}</Button>
     </div>
   </Modal>;
 }
 
-function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props, 'agents' | 'onChanged'> & {
-  authEnabled: boolean | undefined;
-  onAuthChanged: (enabled: boolean) => void;
+export function AgentSettings({ projects, agents, people, identity, authEnabled, onChanged, ownerProjects }: Props & {
+  ownerProjects: (ownerId: string) => Project[];
 }) {
+  const [connections, setConnections] = useState<AgentConnection[]>([]);
+  const [error, setError] = useState<Issue | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [dialog, setDialog] = useState(false);
+  const [name, setName] = useState('');
+  const [ownerId, setOwnerId] = useState(identity.id);
+  const [mode, setMode] = useState<ManagedAgent['grant_mode']>('selected');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [secret, setSecret] = useState<{ name: string; secret: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const refresh = () => {
+    setRevision(value => value + 1);
+    onChanged();
+  };
+  const available = (id: string) => id === identity.id ? projects : ownerProjects(id);
+  const pendingEnrollment = agents.some(agent => !agent.enrolled
+    && connections.some(connection => connection.agent_id === agent.id && !connection.revoked_at));
+
+  useEffect(() => {
+    let current = true;
+    const requestedLanguage = language();
+    api<{ items: AgentConnection[] }>('agent_connections_list').then(({ items }) => {
+      if (current) setConnections(items);
+    }).catch(cause => {
+      if (current) setError({ cause, requestedLanguage });
+    });
+    return () => { current = false; };
+  }, [revision, agents]);
+
+  useEffect(() => {
+    if (!pendingEnrollment) return;
+    let current = true;
+    let checking = false;
+    async function checkEnrollment() {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        const { items } = await api<{ items: ManagedAgent[] }>('agent_directory');
+        if (current && items.some(agent => agent.enrolled && agents.some(previous => previous.id === agent.id && !previous.enrolled))) {
+          onChanged();
+        }
+      } catch {
+        // Leave manual refresh available if a background check fails.
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = window.setInterval(() => { void checkEnrollment(); }, 4000);
+    window.addEventListener('focus', checkEnrollment);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkEnrollment);
+    };
+  }, [agents, onChanged, pendingEnrollment]);
+
+  async function issueConnection() {
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    const requestedLanguage = language();
+    try {
+      const { secret } = await api<AgentConnection & { secret: string }>('agent_connection_create', {
+        name: name.trim(), project_ids: mode === 'selected' ? selected : [], grant_mode: mode,
+        ...(ownerId === identity.id ? {} : { owner_id: ownerId }),
+      });
+      setDialog(false);
+      setSecret({ name: name.trim(), secret });
+      refresh();
+    } catch (cause) {
+      setError({ cause, requestedLanguage });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="workspace-admin" aria-label={t('AI agents', 'ИИ-агенты')}>
+    <section className="shell-surface workspace-admin-card">
+      <div className="workspace-admin-section-heading">
+        <h2>{t('Connect an AI agent', 'Подключение ИИ-агента')}</h2>
+        <p className="muted">{t('Issue a separate connection for each MCP client. It registers its agent the first time it connects, with only the access you choose.', 'Выдайте отдельное подключение каждому MCP-клиенту. При первом соединении он зарегистрирует агента с выбранным доступом.')}</p>
+      </div>
+      <div className="workspace-admin-actions">
+        {authEnabled ? <Button ref={trigger} onClick={() => {
+          setOwnerId(identity.id); setName(''); setSelected([]); setMode('selected'); setError(null); setDialog(true);
+        }}><Plus aria-hidden="true"/>{t('New connection', 'Новое подключение')}</Button>
+          : <a href="#settings">{t('Enable authentication in Settings to issue connections', 'Включите авторизацию в настройках, чтобы выдавать подключения')}</a>}
+        <Button variant="outline" onClick={refresh}>{t('Refresh agents', 'Обновить агентов')}</Button>
+      </div>
+    </section>
+    <section className="shell-surface workspace-admin-card">
+      <div className="workspace-admin-section-heading">
+        <h2>{t('Agent access', 'Доступ агентов')}</h2>
+        <p className="muted">{t('Manage projects for existing agents. If you register an agent manually, issue its key in Settings when authentication is on.', 'Управляйте доступом существующих агентов. При ручной регистрации выдайте ключ в настройках, если включена авторизация.')}</p>
+      </div>
+      <NewAgent onChanged={refresh} identity={identity} people={people}/>
+      {agents.length === 0 ? <p className="muted">{t('No agents yet', 'Агентов пока нет')}</p>
+        : <ul className="workspace-admin-list">
+          {agents.map(agent => <AgentAccess key={agent.id} agent={agent} projects={available(agent.owner.id)}
+            connections={connections.filter(connection => connection.agent_id === agent.id)} onChanged={refresh}/>)}
+        </ul>}
+      {error && !dialog && <p className="error" role="alert">{errorMessage(error)}</p>}
+    </section>
+    {dialog && <Modal title={t('New connection', 'Новое подключение')}
+      description={t('Choose an identity and project access for this MCP client.', 'Выберите имя и доступ к проектам для этого MCP-клиента.')}
+      busy={busy} returnFocus={() => trigger.current} onClose={() => { setDialog(false); setError(null); }}>
+      <form className="workspace-admin-form" onSubmit={event => { event.preventDefault(); void issueConnection(); }}>
+        <label className="workspace-admin-field">{t('Agent name', 'Имя агента')}
+          <Input required autoFocus maxLength={200} value={name} disabled={busy} onChange={event => setName(event.target.value)}/>
+        </label>
+        <OwnerSelect people={people} identity={identity} value={ownerId} disabled={busy}
+          onChange={id => { setOwnerId(id); setSelected([]); }}/>
+        <GrantFields projects={available(ownerId)} mode={mode} selected={selected} disabled={busy}
+          onMode={setMode} onSelection={setSelected}/>
+        {error && <p className="error" role="alert">{errorMessage(error)}</p>}
+        <div className="workspace-admin-actions">
+          <Button variant="outline" disabled={busy} onClick={() => { setDialog(false); setError(null); }}>{t('Cancel', 'Отмена')}</Button>
+          <Button type="submit" disabled={busy || !name.trim()}>{t('Create connection', 'Создать подключение')}</Button>
+        </div>
+      </form>
+    </Modal>}
+    {secret && <SecretDialog connection secret={secret} onClose={() => setSecret(null)} returnFocus={() => trigger.current}/>}
+  </section>;
+}
+
+function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Props, 'projects'>) {
   const [keys, setKeys] = useState<KeyInfo[] | null>(null);
-  const [adminId, setAdminId] = useState('');
   const [ownerId, setOwnerId] = useState('');
   const [name, setName] = useState('');
-  const [secret, setSecret] = useState<NewKey | null>(null);
+  const [secret, setSecret] = useState<CreatedKey | null>(null);
   const [revoke, setRevoke] = useState<KeyInfo | null>(null);
   const [switchTo, setSwitchTo] = useState<boolean | null>(null);
   const [adminKey, setAdminKey] = useState('');
@@ -286,16 +487,21 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
   const keyName = useRef<HTMLInputElement>(null);
   const authToggle = useRef<HTMLButtonElement>(null);
   const revokeTrigger = useRef<HTMLButtonElement | null>(null);
-  const agentOwner = agents.find(agent => agent.id === ownerId);
+  const admin = identity.role === 'admin';
+  const otherPeople = people.filter(person => person.id !== identity.id);
+  const enrolledAgents = agents.filter(agent => agent.enrolled);
+  const chosenAgent = enrolledAgents.find(agent => agent.id === ownerId);
+  const chosenPerson = otherPeople.find(person => person.id === ownerId);
+  const owner: Principal = chosenAgent ? { role: 'agent', id: chosenAgent.id }
+    : { role: chosenPerson?.role ?? identity.role, id: chosenPerson?.id ?? identity.id };
   const adminKeyCount = keys?.filter(key => key.owner.role === 'admin' && key.revoked_at === null).length ?? 0;
 
   useEffect(() => {
     let cancelled = false;
     const requestedLanguage = language();
-    Promise.all([api<{ items: KeyInfo[] }>('keys_list'), api<Principal>('identity_get')]).then(([list, identity]) => {
+    api<{ items: KeyInfo[] }>('keys_list').then(list => {
       if (cancelled) return;
       setKeys(list.items);
-      setAdminId(identity.id);
     }).catch(cause => {
       if (!cancelled) setLoadError({ cause, requestedLanguage });
     });
@@ -303,13 +509,12 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
   }, [loadAttempt]);
 
   async function create() {
-    if (!name.trim() || !adminId || busy) return;
+    if (!name.trim() || busy) return;
     setBusy(true);
     setError(null);
     const requestedLanguage = language();
     try {
-      const owner: Principal = agentOwner ? { role: 'agent', id: agentOwner.id } : { role: 'admin', id: adminId };
-      const result = await api<NewKey>('key_create', { owner, name: name.trim() });
+      const result = await api<CreatedKey>('key_create', { owner, name: name.trim() });
       const { secret: issuedSecret, ...info } = result;
       setKeys(previous => [...(previous ?? []), info]);
       setSecret({ ...info, secret: issuedSecret });
@@ -350,8 +555,7 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
     setError(null);
     const requestedLanguage = language();
     try {
-      const result = await api<{ auth_enabled: boolean }>('auth_set', { enabled: switchTo, admin_key: adminKey.trim() });
-      onAuthChanged(result.auth_enabled);
+      await api('auth_set', { enabled: switchTo, admin_key: adminKey.trim() });
       closeSwitch();
       onChanged();
     } catch (cause) {
@@ -366,10 +570,10 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
   return <section className="shell-surface workspace-admin-card" aria-labelledby="settings-security">
     <div className="workspace-admin-section-heading">
       <p className="workspace-admin-eyebrow">{t('Security', 'Безопасность')}</p>
-      <h2 id="settings-security">{t('Keys and authentication', 'Ключи и авторизация')}</h2>
-      <p className="muted">{t('Administrators use keys to sign in to the browser. Agents use keys to connect over MCP.', 'Ключи администратора используются для входа в браузере, ключи агентов — для подключения по MCP.')}</p>
+      <h2 id="settings-security">{admin ? t('Keys and authentication', 'Ключи и авторизация') : t('Keys', 'Ключи')}</h2>
+      <p className="muted">{t('People sign in with personal keys. AI agents use separate keys for MCP. To rotate a key, create and save its replacement before revoking the old key.', 'Люди входят с личными ключами. ИИ-агенты подключаются по MCP с отдельными ключами. Для замены сначала создайте и сохраните новый ключ, а затем отзовите старый.')}</p>
     </div>
-    <div className="workspace-admin-auth">
+    {admin && <div className="workspace-admin-auth">
       <div>
         <strong>{t('Require authentication', 'Обязательная авторизация')}</strong>
         {authEnabled !== undefined && <span className="workspace-admin-status" data-tone={authEnabled ? 'success' : 'neutral'}>
@@ -382,12 +586,15 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
         {authEnabled === false && keys && adminKeyCount === 0 && <p className="workspace-admin-auth-tip">
           {t('Create and save an administrator key first.', 'Сначала создайте ключ администратора и сохраните его.')}
         </p>}
+        {authEnabled && otherPeople.length > 0 && <p className="muted">
+          {t('Authentication stays on when the workspace has personal accounts.', 'Когда в пространстве есть личные учётные записи, авторизация обязательна.')}
+        </p>}
       </div>
-      <Button variant="outline" ref={authToggle} disabled={busy || authEnabled === undefined || (!authEnabled && adminKeyCount === 0)}
+      {!(authEnabled && otherPeople.length > 0) && <Button variant="outline" ref={authToggle} disabled={busy || (!authEnabled && adminKeyCount === 0)}
         onClick={() => { setError(null); setSwitchTo(!authEnabled); }}>
         {authEnabled ? t('Disable authentication', 'Отключить авторизацию') : t('Enable authentication', 'Включить авторизацию')}
-      </Button>
-    </div>
+      </Button>}
+    </div>}
     {loadError && <div className="workspace-admin-list-heading">
       <p className="error" role="alert">{errorMessage(loadError)}</p>
       <Button variant="outline" onClick={() => { setLoadError(null); setLoadAttempt(loadAttempt + 1); }}>{t('Retry loading keys', 'Повторить загрузку ключей')}</Button>
@@ -396,10 +603,15 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
       <div className="workspace-admin-inline-form">
         <label className="workspace-admin-field">
           {t('Key owner', 'Владелец ключа')}
-          <select className="ui-input" value={agentOwner?.id ?? ''} disabled={busy || !keys}
+          <select className="ui-input" value={owner.id === identity.id ? '' : owner.id} disabled={busy || !keys}
             onChange={event => setOwnerId(event.target.value)}>
-            <option value="">{t('Administrator', 'Администратор')}</option>
-            {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            <option value="">{t('My account', 'Моя учётная запись')}</option>
+            {otherPeople.length > 0 && <optgroup label={t('People', 'Люди')}>
+              {otherPeople.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+            </optgroup>}
+            {enrolledAgents.length > 0 && <optgroup label={t('AI agents', 'ИИ-агенты')}>
+              {enrolledAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name} · {agent.owner.name}</option>)}
+            </optgroup>}
           </select>
         </label>
         <label className="workspace-admin-field">
@@ -423,13 +635,13 @@ function Security({ agents, authEnabled, onAuthChanged, onChanged }: Pick<Props,
       <ul className="workspace-admin-list">
         {visibleKeys?.map(key => {
           const lastAdmin = authEnabled && key.owner.role === 'admin' && adminKeyCount === 1;
-          const owner = key.owner.role === 'admin'
-            ? t('Administrator', 'Администратор')
-            : agents.find(agent => agent.id === key.owner.id)?.name ?? t('Agent', 'Агент');
+          const agent = agents.find(item => item.id === key.owner.id);
+          const ownerName = agent ? `${agent.name} · ${agent.owner.name}`
+            : (key.owner.id === identity.id ? identity.name : people.find(person => person.id === key.owner.id)?.name) ?? key.owner.id;
           return <li key={key.id} className="workspace-admin-key">
             <div>
               <strong>{key.name}</strong>
-              <p className="muted">{owner} · {t('Created', 'Создан')} <time dateTime={key.created_at}>{keyDate(key.created_at)}</time></p>
+              <p className="muted">{ownerName} · {t('Created', 'Создан')} <time dateTime={key.created_at}>{keyDate(key.created_at)}</time></p>
               {key.revoked_at && <p className="muted">{t('Revoked', 'Отозван')} <time dateTime={key.revoked_at}>{keyDate(key.revoked_at)}</time></p>}
             </div>
             <div className="workspace-admin-actions">
@@ -558,13 +770,14 @@ function Preferences({ settings, onSettings, onChanged }: {
   </form>;
 }
 
-export default function Settings({ projects, agents, onChanged }: Props) {
+export default function Settings({ projects, agents, people, identity, authEnabled, onChanged }: Props) {
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [settings, setSettings] = useState<PreferencesData | null>(null);
   const [error, setError] = useState<Issue | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
+    if (identity.role !== 'admin') return;
     let cancelled = false;
     const requestedLanguage = language();
     api<PreferencesData>('settings_get').then(result => {
@@ -573,11 +786,11 @@ export default function Settings({ projects, agents, onChanged }: Props) {
       if (!cancelled) setError({ cause, requestedLanguage });
     });
     return () => { cancelled = true; };
-  }, [loadAttempt]);
+  }, [loadAttempt, identity.role]);
 
   return <section className="workspace-admin" aria-label={t('Settings', 'Настройки')}>
     <Appearance/>
-    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-board-columns">
+    {identity.role === 'admin' && <section className="shell-surface workspace-admin-card" aria-labelledby="settings-board-columns">
       <div className="workspace-admin-section-heading">
         <p className="workspace-admin-eyebrow">{t('Workflow', 'Рабочий процесс')}</p>
         <h2 id="settings-board-columns">{columnsEditorLabel()}</h2>
@@ -586,24 +799,9 @@ export default function Settings({ projects, agents, onChanged }: Props) {
       </div>
       <Button variant="outline" onClick={() => setColumnsOpen(true)}>{columnsEditorLabel()}</Button>
       {columnsOpen && <BoardColumns projects={projects} onSaved={onChanged} onClose={() => setColumnsOpen(false)} />}
-    </section>
-    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-agents">
-      <div className="workspace-admin-section-heading">
-        <p className="workspace-admin-eyebrow">{t('Project access', 'Доступ к проектам')}</p>
-        <h2 id="settings-agents">{t('Agents', 'Агенты')}</h2>
-        <p className="muted">{t('Each agent has its own ID, project access, and inbox.', 'У каждого агента свой ID, набор доступных проектов и входящие.')}</p>
-      </div>
-      <NewAgent onChanged={onChanged}/>
-      {agents.length === 0
-        ? <div className="workspace-admin-empty"><strong>{t('No agents yet', 'Агентов пока нет')}</strong>
-          <p className="muted">{t('Create your first agent to grant it access to projects.', 'Создайте первого агента, чтобы выдать доступ к проектам.')}</p></div>
-        : <ul className="workspace-admin-list">
-          {agents.map(agent => <AgentAccess key={agent.id} agent={agent} projects={projects} onChanged={onChanged}/>)}
-        </ul>}
-    </section>
-    <Security agents={agents} authEnabled={settings?.auth_enabled} onChanged={onChanged}
-      onAuthChanged={auth_enabled => setSettings(previous => previous && { ...previous, auth_enabled })}/>
-    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-preferences">
+    </section>}
+    <Security agents={agents} people={people} identity={identity} authEnabled={authEnabled} onChanged={onChanged}/>
+    {identity.role === 'admin' && <section className="shell-surface workspace-admin-card" aria-labelledby="settings-preferences">
       <div className="workspace-admin-section-heading">
         <p className="workspace-admin-eyebrow">{t('Installation settings', 'Параметры установки')}</p>
         <h2 id="settings-preferences">{t('Dates and attachments', 'Даты и вложения')}</h2>
@@ -616,7 +814,7 @@ export default function Settings({ projects, agents, onChanged }: Props) {
       </div>}
       {!settings && !error && <p className="muted" role="status">{t('Loading settings…', 'Загрузка настроек…')}</p>}
       {settings && <Preferences settings={settings} onChanged={onChanged}
-        onSettings={result => setSettings(previous => ({ ...result, auth_enabled: previous?.auth_enabled ?? result.auth_enabled }))}/>}
-    </section>
+        onSettings={setSettings}/>}
+    </section>}
   </section>;
 }
