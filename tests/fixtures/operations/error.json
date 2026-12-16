@@ -1,4 +1,13 @@
 {
+  "project_access_get": {"error": {"code": "validation", "message": "Invalid project ID", "details": {"field": "project_id"}}},
+  "project_member_set": {"error": {"code": "validation", "message": "Provide a project ID", "details": {"field": "project_id"}}},
+  "project_owner_set": {"error": {"code": "validation", "message": "Provide a project ID", "details": {"field": "project_id"}}},
+  "people_list": {"error": {"code": "validation", "message": "Unknown field", "details": {"field": "include_secrets"}}},
+  "person_create": {"error": {"code": "validation", "message": "Provide a name", "details": {"field": "name"}}},
+  "agent_directory": {"error": {"code": "validation", "message": "Unknown field", "details": {"field": "include_secrets"}}},
+  "agent_connection_create": {"error": {"code": "validation", "message": "Invalid owner ID", "details": {"field": "owner_id"}}},
+  "agent_connections_list": {"error": {"code": "validation", "message": "Unknown field", "details": {"field": "include_secrets"}}},
+  "agent_connection_revoke": {"error": {"code": "validation", "message": "Invalid connection ID", "details": {"field": "connection_id"}}},
   "identity_get": {"error": {"code": "validation", "message": "Unknown field", "details": {"field": "role"}}},
   "projects_list": {"error": {"code": "validation", "message": "Expected a boolean value", "details": {"field": "include_archived"}}},
   "project_create": {"error": {"code": "validation", "message": "Project name must be between 1 and 200 characters", "details": {"field": "name"}}},

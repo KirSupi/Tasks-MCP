@@ -1,5 +1,5 @@
 import express, { type CookieOptions, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
-import { authEnabled, browserSessionLifetimeMs, getAdmin, login, logout, pruneBrowserSessions, resolveAdmin } from './auth.js';
+import { authEnabled, browserSessionLifetimeMs, getAdmin, login, logout, pruneBrowserSessions, resolveHuman } from './auth.js';
 import { AppError, fail } from './core.js';
 import type { openStore } from './db.js';
 import { purgeExpiredDrafts } from './domain/files.js';
@@ -99,7 +99,7 @@ export function createApp(store: ReturnType<typeof openStore>) {
     },
     parseJsonBody(store, (req) => req.params.name === 'file_upload'),
     (req, res) => {
-      const actor = resolveAdmin(store.db, req.headers.cookie);
+      const actor = resolveHuman(store.db, req.headers.cookie);
       if (req.body === undefined) fail('validation', ['Expected a JSON object', 'Ожидается объект JSON']);
       res.vary('Accept-Language').json({ data: execute(actor, req.params.name, req.body, requestLanguage(req)) });
     },

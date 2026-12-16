@@ -1,4 +1,13 @@
 {
+  "project_access_get": {"valid": {"project_id": "11000000-0000-4000-8000-000000000001"}, "invalid": {"project_id": "missing"}},
+  "project_member_set": {"valid": {"project_id": "11000000-0000-4000-8000-000000000001", "person_id": "22000000-0000-4000-8000-000000000002", "enabled": true}, "invalid": {"enabled": true}},
+  "project_owner_set": {"valid": {"project_id": "11000000-0000-4000-8000-000000000001", "person_id": "22000000-0000-4000-8000-000000000002"}, "invalid": {"person_id": "missing"}},
+  "people_list": {"valid": {}, "invalid": {"include_secrets": true}},
+  "person_create": {"valid": {"name": "Alice"}, "invalid": {"name": " "}},
+  "agent_directory": {"valid": {}, "invalid": {"include_secrets": true}},
+  "agent_connection_create": {"valid": {"name": "Workstation", "project_ids": [], "grant_mode": "selected"}, "invalid": {"name": "Workstation", "project_ids": [], "owner_id": false}},
+  "agent_connections_list": {"valid": {}, "invalid": {"include_secrets": true}},
+  "agent_connection_revoke": {"valid": {"connection_id": "44000000-0000-4000-8000-000000000004"}, "invalid": {"connection_id": "missing"}},
   "identity_get": {"valid": {}, "invalid": {"role": "admin"}},
   "projects_list": {"valid": {}, "invalid": {"include_archived": "true"}},
   "project_create": {"valid": {"request_id": "44000000-0000-4000-8000-000000000004", "name": " New project "}, "invalid": {"request_id": "44000000-0000-4000-8000-000000000004", "name": "  "}},

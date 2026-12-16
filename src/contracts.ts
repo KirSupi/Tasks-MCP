@@ -16,7 +16,8 @@ const dateTime = z.iso.datetime({ offset: true }).refine(
   (value) => /T\d{2}:\d{2}:\d{2}/u.test(value),
   'Include seconds and a time zone',
 );
-const principal = z.strictObject({ role: z.enum(['admin', 'agent']), id });
+const principal = z.strictObject({ role: z.enum(['admin', 'human', 'agent']), id });
+const grantMode = z.enum(['selected', 'all']);
 
 const project = { project_id: id };
 const task = { ...project, task_id: id };
@@ -178,11 +179,23 @@ export const schemas = {
   code_ref_remove: z.strictObject({ ...task, ref_id: id }),
   changes_for_me: z.strictObject({ ...project, ...pagination }),
   project_archive: z.strictObject({ ...project, archived: z.boolean() }),
-  agent_create: z.strictObject({ request_id: id, name: nonBlank }),
+  project_access_get: z.strictObject(project),
+  project_member_set: z.strictObject({ ...project, person_id: id, enabled: z.boolean() }),
+  project_owner_set: z.strictObject({ ...project, person_id: id }),
+  people_list: z.strictObject({}),
+  person_create: z.strictObject({ name }),
+  agent_create: z.strictObject({ request_id: id, name: nonBlank, owner_id: id.optional() }),
   agents_list: z.strictObject({}),
+  agent_directory: z.strictObject({}),
   agent_access_set: z.strictObject({
     agent_id: id, project_ids: z.array(id), expected_project_ids: z.array(id).optional(),
+    grant_mode: grantMode.optional(), expected_grant_mode: grantMode.optional(),
   }),
+  agent_connection_create: z.strictObject({
+    name, project_ids: z.array(id), grant_mode: grantMode.optional(), owner_id: id.optional(),
+  }),
+  agent_connections_list: z.strictObject({}),
+  agent_connection_revoke: z.strictObject({ connection_id: id }),
   task_archive: z.strictObject({ ...versionedTask, archived: z.boolean() }),
   key_create: z.strictObject({ owner: principal, name: nonBlank }),
   keys_list: z.strictObject({}),
@@ -252,9 +265,18 @@ export const descriptions: Record<Operation, string> = {
   code_ref_remove: 'Remove the specified code reference from the task.',
   changes_for_me: 'Get a short page of your unread events. Open related records by ID and use inbox_ack for events you have processed.',
   project_archive: 'Archive or restore a project.',
+  project_access_get: 'Read a project’s owner, participant and author directories, and your project permissions.',
+  project_member_set: 'Add or remove a person from the project.',
+  project_owner_set: 'Transfer project ownership and retain the previous owner’s access.',
+  people_list: 'List human accounts as administrator.',
+  person_create: 'Create a human account and issue its first login key.',
   agent_create: 'Register an agent without granting access to any projects.',
   agents_list: 'List registered agents and the projects they can access.',
+  agent_directory: 'List managed agents with their owner and grant configuration.',
   agent_access_set: 'Replace the full set of projects an agent can access.',
+  agent_connection_create: 'Issue a connection credential for a new agent.',
+  agent_connections_list: 'List managed connection credentials without secrets.',
+  agent_connection_revoke: 'Revoke a connection credential and its access to MCP.',
   task_archive: 'Archive or restore a task using its current version.',
   key_create: 'Issue a key to the specified owner. The secret is returned only once.',
   keys_list: 'List key metadata without returning secrets.',
@@ -296,6 +318,44 @@ export interface Agent {
   id: string;
   name: string;
   project_ids: string[];
+}
+
+export interface IdentityName extends Principal {
+  name: string;
+}
+
+export interface Person extends IdentityName {
+  role: 'admin' | 'human';
+}
+
+export interface ProjectAccess {
+  owner: Person;
+  participants: (IdentityName & { owner: Person | null })[];
+  authors: IdentityName[];
+  capabilities: {
+    manage_members: boolean;
+    manage_board: boolean;
+    rename_project: boolean;
+    archive_project: boolean;
+    archive_tasks: boolean;
+    approve_tasks: boolean;
+    edit_protected_terms: boolean;
+    assign_tasks: boolean;
+  };
+}
+
+export interface ManagedAgent extends Agent {
+  owner: Person;
+  grant_mode: 'selected' | 'all';
+  selected_project_ids: string[];
+  enrolled: boolean;
+}
+
+export interface AgentConnection {
+  id: string;
+  agent_id: string;
+  created_at: string;
+  revoked_at: string | null;
 }
 
 export interface AuthStatus {
@@ -570,9 +630,18 @@ export interface OperationResults {
   code_ref_remove: { id: string };
   changes_for_me: Page<ChangeForMe>;
   project_archive: Project;
+  project_access_get: ProjectAccess;
+  project_member_set: ProjectAccess;
+  project_owner_set: ProjectAccess;
+  people_list: Items<Person>;
+  person_create: { person: Person; key: CreatedKey };
   agent_create: Agent & { project_ids: [] };
   agents_list: Items<Agent>;
+  agent_directory: Items<ManagedAgent>;
   agent_access_set: Agent;
+  agent_connection_create: AgentConnection & { secret: string };
+  agent_connections_list: Items<AgentConnection>;
+  agent_connection_revoke: RevokedKey;
   task_archive: Task;
   key_create: CreatedKey;
   keys_list: Items<KeyInfo>;

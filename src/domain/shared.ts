@@ -18,12 +18,6 @@ export function getTask(ctx: Context, input: any, write?: boolean): any {
   };
 }
 
-export function admin(ctx: Context): Principal {
-  const row = ctx.db.prepare("SELECT id FROM principals WHERE role = 'admin'").get();
-  if (!row) fail('storage_unavailable', ['Storage is unavailable', 'Хранилище недоступно']);
-  return { role: 'admin', id: String(row.id) };
-}
-
 export function generatedSummary(
   kind: string,
   details: { from_status?: unknown; to_status?: unknown },
@@ -77,6 +71,11 @@ export function canonicalJson(value: unknown): string {
 
 type SortKey = (string | number)[];
 type KeyPart = 'string' | 'number';
+
+export function cursorScope(ctx: Context, scope: string): string {
+  // The singleton administrator retains cursor compatibility with the old API.
+  return ctx.actor.role === 'admin' ? scope : `${scope}:${ctx.actor.id}`;
+}
 
 function isSortKey(value: unknown): value is SortKey {
   return Array.isArray(value) && value.length > 0

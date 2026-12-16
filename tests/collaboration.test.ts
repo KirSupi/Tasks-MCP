@@ -56,6 +56,7 @@ test('the handler transaction rolls back attachments and the comment if event in
   store.db.prepare("INSERT INTO projects(id, name, created_at) VALUES (?, 'Project', ?)").run(project, sameTime);
   store.db.prepare("INSERT INTO principals(id, role, name, created_at) VALUES (?, 'agent', 'Agent', ?)")
     .run(agent, sameTime);
+  store.db.prepare('INSERT INTO project_memberships (agent_id, project_id) VALUES (?, ?)').run(agent, project);
   store.db.prepare(`
     INSERT INTO tasks(id, project_id, number, title, assignee_id, created_by_id, created_at, updated_at)
     VALUES (?, ?, 1, 'Task', ?, ?, ?, ?)

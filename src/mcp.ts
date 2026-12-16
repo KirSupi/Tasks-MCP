@@ -9,7 +9,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Express, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
-import { resolveAgent } from './auth.js';
+import { completeAgentInitialization, credentialIdentity, resolveAgent } from './auth.js';
 import { agentOperations, agentSchemas, descriptions, schemas } from './contracts.js';
 import { fail, type Principal } from './core.js';
 import type { openStore } from './db.js';
@@ -78,7 +78,7 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
   }
 
   type Session = {
-    actorId: string;
+    credential: string;
     transport: StreamableHTTPServerTransport;
     close: () => Promise<void>;
     lastActivity: number;
@@ -91,13 +91,13 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
     return session.close();
   }
 
-  function assertAgent(headers: Parameters<typeof resolveAgent>[1]): Principal {
-    const actor = resolveAgent(store.db, headers);
+  function assertAgent(headers: Parameters<typeof resolveAgent>[1], initialize = false): Principal {
+    const actor = resolveAgent(store.db, headers, initialize);
     if (actor.role !== 'agent') fail('forbidden', 'MCP requires an agent account');
     return actor;
   }
 
-  function createServer(actorId: string) {
+  function createServer(credential: string) {
     const mcp = new Server({ name: 'tasks-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
     mcp.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...tools.values()] }));
     mcp.setRequestHandler(CallToolRequestSchema, ({ params }, extra) => {
@@ -105,7 +105,7 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
       let isError = false;
       try {
         const actor = assertAgent(extra.requestInfo?.headers ?? {});
-        if (actor.id !== actorId) fail('not_found', 'Session not found');
+        if (credentialIdentity(actor) !== credential) fail('not_found', 'Session not found');
         if (!tools.has(params.name)) fail('not_found', 'Operation not found');
         structuredContent = { data: execute(actor, params.name, params.arguments ?? {}) };
       } catch (error) {
@@ -130,7 +130,10 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
     next();
   }, async (req, res) => {
     if (closing) fail('storage_unavailable', 'Storage is unavailable');
-    const actor = assertAgent(req.headers);
+    const sessionId = req.get('mcp-session-id');
+    const initializing = sessionId === undefined && req.method === 'POST' && isInitializeRequest(req.body);
+    const actor = assertAgent(req.headers, initializing);
+    const credential = credentialIdentity(actor);
     if (!['GET', 'POST', 'DELETE'].includes(req.method)) {
       res.set('Allow', 'GET, POST, DELETE').status(405)
         .json(jsonRpcError(-32000, 'Method not supported'));
@@ -141,10 +144,9 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
       res.status(status).json(jsonRpcError(-32700, 'Expected a JSON request'));
       return;
     }
-    const sessionId = req.get('mcp-session-id');
     if (sessionId !== undefined) {
       const session = sessions.get(sessionId);
-      if (!session || session.actorId !== actor.id) {
+      if (!session || session.credential !== credential) {
         res.status(404).json(jsonRpcError(-32001, 'Session not found'));
         return;
       }
@@ -159,19 +161,21 @@ export function mountMcp(app: Express, store: Store, execute = createService(sto
       return;
     }
 
-    if (req.method !== 'POST' || !isInitializeRequest(req.body)) {
+    if (!initializing) {
       res.status(400).json(jsonRpcError(-32000, 'MCP initialization or a session ID is required'));
       return;
     }
 
-    const mcp = createServer(actor.id);
+    const mcp = createServer(credential);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: randomUUID,
       enableJsonResponse: true,
       onsessioninitialized: (id) => {
         if (!closing) {
+          const { db } = store;
+          store.transaction(() => completeAgentInitialization({ db, actor, now: new Date().toISOString() }));
           sessions.set(id, {
-            actorId: actor.id,
+            credential,
             transport,
             close: () => mcp.close(),
             lastActivity: Date.now(),
