@@ -10,7 +10,7 @@ import {
 import express, { type Express, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { resolveAgent } from './auth.js';
-import { agentOperations, agentTasksListSchema, descriptions, schemas } from './contracts.js';
+import { agentOperations, agentSchemas, descriptions, schemas } from './contracts.js';
 import { fail, type Principal } from './core.js';
 import type { openStore } from './db.js';
 import { logOperationError, operationError } from './operation-errors.js';
@@ -69,7 +69,7 @@ const sessionIdleMs = 30 * 60 * 1000;
 export function mountMcp(app: Express, store: Store, execute = createService(store).execute) {
   const tools = new Map<string, Tool>();
   for (const name of agentOperations) {
-    const schema = name === 'tasks_list' ? agentTasksListSchema : schemas[name];
+    const schema = Object.hasOwn(agentSchemas, name) ? agentSchemas[name as keyof typeof agentSchemas] : schemas[name];
     tools.set(name, {
       name,
       description: descriptions[name],

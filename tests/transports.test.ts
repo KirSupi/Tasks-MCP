@@ -118,6 +118,34 @@ test('HTTP negotiates error language while MCP always uses English', async (t) =
   assert.equal((response.structuredContent?.error as { message: string }).message, 'Unknown field');
 });
 
+test('MCP discovers read-only project board settings and enforces membership and strict input', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const foreign = await tracker.web('project_create', { name: 'Foreign', request_id: randomUUID() });
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const { tools } = await mcp.client.listTools();
+  const get = tools.find(({ name }) => name === 'board_statuses_get');
+  assert.deepEqual(get?.inputSchema.required, ['project_id']);
+  assert.equal(get?.inputSchema.additionalProperties, false);
+  assert.ok(!tools.some(({ name }) => name === 'board_statuses_set'));
+  const code = async (name: string, args: Record<string, unknown>) =>
+    (await mcp.call(name, args)).structuredContent?.error;
+  assert.equal((await code('board_statuses_get', {}) as { code: string }).code, 'validation');
+  assert.equal((await code('board_statuses_get', { project_id: project.id, extra: 1 }) as { code: string }).code, 'validation');
+  assert.equal((await code('board_statuses_get', { project_id: foreign.id }) as { code: string }).code, 'not_found');
+  assert.equal((await code('board_statuses_set', { project_id: project.id }) as { code: string }).code, 'not_found');
+  assert.deepEqual(await mcp.data('board_statuses_get', { project_id: project.id }),
+    await tracker.web('board_statuses_get', { project_id: project.id }));
+  const global = await tracker.web('board_statuses_get');
+  const saved = await tracker.web('board_statuses_set', { columns: global.columns, expected_version: global.version });
+  assert.equal(saved.inherited, false);
+  const stale = await tracker.operation('board_statuses_set',
+    { columns: global.columns, expected_version: global.version }, { 'Accept-Language': 'ru' });
+  assert.deepEqual(stale, { status: 409, body: { error: {
+    code: 'conflict', message: 'Настройки доски уже изменены', details: { current_version: saved.version },
+  } } });
+});
+
 test('persisted inbox summaries follow the reader’s language and preserve user content', async (t) => {
   const tracker = await startTracker(t);
   const { project, agent } = await tracker.projectWithAgent();

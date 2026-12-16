@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { agentOperations, schemas, type Operation } from './contracts.js';
+import { agentOperations, agentSchemas, schemas, type Operation } from './contracts.js';
 import { AppError, fail, type Context, type Handler, type Principal } from './core.js';
 import type { openStore } from './db.js';
 import { handlers as authHandlers } from './auth.js';
 import { handlers as projectHandlers } from './domain/projects.js';
+import { handlers as boardStatusHandlers } from './domain/board-statuses.js';
 import { handlers as taskHandlers } from './domain/tasks.js';
 import { handlers as collaborationHandlers } from './domain/collaboration.js';
 import { purgeExpiredDrafts } from './domain/files.js';
@@ -14,6 +15,7 @@ import type { Language } from './messages.js';
 
 const handlers: Record<string, Handler> = {
   ...projectHandlers,
+  ...boardStatusHandlers,
   ...taskHandlers,
   ...collaborationHandlers,
   ...inboxHandlers,
@@ -55,8 +57,11 @@ function projectAccess(ctx: Context, projectId: string) {
   return project;
 }
 
-function parse(name: Operation, input: unknown): any {
-  const result = schemas[name].safeParse(input);
+function parse(name: Operation, input: unknown, role: Principal['role']): any {
+  const schema = role === 'agent' && Object.hasOwn(agentSchemas, name)
+    ? agentSchemas[name as keyof typeof agentSchemas]
+    : schemas[name];
+  const result = schema.safeParse(input);
   if (result.success) return result.data;
 
   const issue = result.error.issues[0];
@@ -157,10 +162,7 @@ export function createService(
           if (!Object.hasOwn(schemas, name) || !Object.hasOwn(handlers, name)) {
             fail('not_found', ['Operation not found', 'Операция не найдена']);
           }
-          if (actor.role === 'agent' && name === 'tasks_list' && input && Object.hasOwn(input, 'archived')) {
-            fail('validation', ['Unknown field', 'Неизвестное поле'], { field: 'archived' });
-          }
-          const parsed = parse(name as Operation, input);
+          const parsed = parse(name as Operation, input, actor.role);
           const project = parsed.project_id ? projectAccess(ctx, parsed.project_id) : undefined;
           if (actor.role === 'agent' && !agentNames.has(name)) {
             fail('forbidden', ['Only an administrator can perform this operation', 'Операция доступна только администратору']);

@@ -6,6 +6,10 @@ export type { Principal } from './core.js';
 const id = z.string().toLowerCase().check(z.uuid());
 const positiveInteger = z.number().int().positive();
 const status = z.enum(['todo', 'in_progress', 'review', 'done']);
+const columnId = z.union([
+  z.enum(['todo', 'in_progress', 'review', 'done', 'backlog', 'blocked', 'on_hold', 'testing', 'cancelled']),
+  id,
+]);
 const priority = z.enum(['low', 'normal', 'high']);
 const outcome = z.enum(['passed', 'failed', 'not_checked']);
 const dateTime = z.iso.datetime({ offset: true }).refine(
@@ -20,7 +24,7 @@ const versionedTask = { ...task, expected_version: positiveInteger };
 const pagination = { cursor: z.string().min(1).optional(), limit: positiveInteger.max(100).default(50) };
 const taskPage = z.strictObject({ ...task, ...pagination });
 const assignee = id.nullable();
-const taskFilters = { assignee_id: assignee.optional(), search: z.string().optional() };
+const taskFilters = { assignee_id: assignee.optional(), search: z.string().optional(), column_id: columnId.optional() };
 
 function maxCharacters(schema: z.ZodString, limit: number) {
   return schema
@@ -44,15 +48,38 @@ const reviewResult = z.strictObject({
   note: maxCharacters(nonBlank, 2000),
 });
 
+const boardColumn = z.strictObject({
+  id: columnId,
+  status,
+  name: name.nullable(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/u),
+  icon: nonBlank,
+  enabled: z.boolean(),
+});
+const boardRemap = z.strictObject({
+  from_column_id: columnId,
+  to_column_id: columnId,
+  expected_count: positiveInteger,
+});
+
 export const agentTasksListSchema = z.strictObject({
   ...project, ...taskFilters, ...pagination, status: status.optional(),
 });
+export const agentBoardStatusesGetSchema = z.strictObject(project);
 
 export const schemas = {
   identity_get: z.strictObject({}),
   projects_list: z.strictObject({ include_archived: z.boolean().default(false) }),
   project_create: z.strictObject({ request_id: id, name }),
   project_rename: z.strictObject({ ...project, name }),
+  board_statuses_get: z.strictObject({ project_id: id.optional() }),
+  board_statuses_set: z.strictObject({
+    project_id: id.optional(),
+    expected_version: nonBlank,
+    columns: z.array(boardColumn).nullable(),
+    preview: z.boolean().optional(),
+    remaps: z.array(boardRemap).optional(),
+  }),
   board_get: z.strictObject({
     ...project, ...taskFilters, ...pagination, status, overdue: z.boolean().optional(),
   }),
@@ -81,7 +108,7 @@ export const schemas = {
   }),
   task_claim: z.strictObject(versionedTask),
   task_move: z.strictObject({
-    ...versionedTask, status, results: z.array(reviewResult).optional(),
+    ...versionedTask, status, column_id: columnId.optional(), results: z.array(reviewResult).optional(),
   }).refine(
     ({ status, results }) => status === 'review' || results === undefined,
     { path: ['results'], message: 'Results are only allowed when submitting for review' },
@@ -174,9 +201,14 @@ export type Operation = keyof typeof schemas;
 export type OperationInput<O extends Operation> = z.input<(typeof schemas)[O]>;
 export type OperationArgs<O extends Operation> = z.output<(typeof schemas)[O]>;
 
+export const agentSchemas = {
+  tasks_list: agentTasksListSchema,
+  board_statuses_get: agentBoardStatusesGetSchema,
+} satisfies Partial<Record<Operation, z.ZodType>>;
+
 export const agentOperations: Operation[] = [
   'identity_get',
-  'projects_list', 'project_create', 'project_rename', 'board_get',
+  'projects_list', 'project_create', 'project_rename', 'board_statuses_get', 'board_get',
   'tasks_list', 'task_get', 'task_create', 'task_update', 'task_claim', 'task_move',
   'comment_add', 'comments_list', 'history_list',
   'file_upload', 'file_attach', 'file_read',
@@ -191,13 +223,15 @@ export const descriptions: Record<Operation, string> = {
   projects_list: 'List accessible projects. Set include_archived to include archived projects.',
   project_create: 'Create a project and gain access to it. Reuse the same request_id when retrying after a failure.',
   project_rename: 'Rename an accessible active project while keeping its ID, tasks, and access permissions.',
-  board_get: 'Get one board column by status. Filter by assignee, overdue status, or search; use next_cursor to continue.',
-  tasks_list: 'Find project tasks by status, assignee, number, or title. Set assignee_id to your own ID to find your tasks.',
+  board_statuses_get: 'Read the project’s ordered board columns, IDs, and behavior statuses. Only enabled columns can receive tasks.',
+  board_statuses_set: 'Preview or save global board columns or a project override. Reset a project with columns: null.',
+  board_get: 'Get tasks in one behavior status or filter by exact column_id. Filter by assignee, overdue status, or search; use next_cursor to continue.',
+  tasks_list: 'Find project tasks by status, exact column_id, assignee, number, or title. Set assignee_id to your own ID to find your tasks.',
   task_get: 'Read a task card with files, terms, the latest review report and handoff, and code references.',
   task_create: 'Create a task in todo, optionally with criteria and an out-of-scope note. Use task_claim to take an unassigned task.',
   task_update: 'Update task fields using the current version. Omitted fields are preserved, and null clears the due date. Only administrators can reassign tasks.',
   task_claim: 'Claim an unassigned todo task and move it to in_progress in one operation. Provide the current version.',
-  task_move: 'Change task status using the current version. When moving to review, provide an outcome and explanation for each criterion.',
+  task_move: 'Move to an exact column_id or the default column for a behavior status. On entry into review from another status, provide an outcome and explanation for each criterion.',
   comment_add: 'Post a comment with text or previously uploaded files. For an attachment-only comment, pass body: "".',
   comments_list: 'Read task comments in posting order, with attachment metadata.',
   history_list: 'Read task status transitions in order, including saved review reports.',
@@ -234,6 +268,24 @@ export type TaskStatus = z.infer<typeof status>;
 export type TaskPriority = z.infer<typeof priority>;
 export type ReviewOutcome = z.infer<typeof outcome>;
 
+export type BoardColumn = z.infer<typeof boardColumn>;
+export interface ColumnLabels { en: string; ru: string }
+
+export interface BoardStatuses {
+  columns: BoardColumn[];
+  version: string;
+  inherited: boolean;
+  defaults: (BoardColumn & { labels: ColumnLabels })[];
+  icons: string[];
+}
+
+export interface BoardColumnImpact {
+  column_id: string;
+  status: TaskStatus;
+  count: number;
+  target_column_ids: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -266,6 +318,7 @@ export interface Task {
   title: string;
   description: string;
   status: TaskStatus;
+  column_id: string;
   priority: TaskPriority;
   assignee_id: string | null;
   due_at: string | null;
@@ -311,6 +364,10 @@ export interface Transition {
   task_id: string;
   from_status: TaskStatus | null;
   to_status: TaskStatus;
+  from_column_id: string | null;
+  to_column_id: string;
+  from_column_label: ColumnLabels | null;
+  to_column_label: ColumnLabels;
   author: Principal;
   created_at: string;
   seq: number;
@@ -484,6 +541,8 @@ export interface OperationResults {
   projects_list: Items<Project>;
   project_create: Project & { archived: false };
   project_rename: Project & { archived: false };
+  board_statuses_get: BoardStatuses;
+  board_statuses_set: BoardStatuses & { affected: BoardColumnImpact[] };
   board_get: Page<Task>;
   tasks_list: Page<Task>;
   task_get: TaskDetails;

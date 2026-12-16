@@ -3,6 +3,8 @@
   "projects_list": {"error": {"code": "validation", "message": "Expected a boolean value", "details": {"field": "include_archived"}}},
   "project_create": {"error": {"code": "validation", "message": "Project name must be between 1 and 200 characters", "details": {"field": "name"}}},
   "project_rename": {"error": {"code": "validation", "message": "Enter a project name", "details": {"field": "name"}}},
+  "board_statuses_get": {"error": {"code": "validation", "message": "Invalid value for field \"project_id\"", "details": {"field": "project_id"}}},
+  "board_statuses_set": {"error": {"code": "validation", "message": "Invalid value for field \"expected_version\"", "details": {"field": "expected_version"}}},
   "board_get": {"error": {"code": "validation", "message": "Limit must be between 1 and 100", "details": {"field": "limit"}}},
   "tasks_list": {"error": {"code": "validation", "message": "Unknown field", "details": {"field": "overdue"}}},
   "task_get": {"error": {"code": "validation", "message": "Provide a project ID", "details": {"field": "project_id"}}},

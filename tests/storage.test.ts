@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { AppError, fail, id } from '../src/core.js';
 import { openStore } from '../src/db.js';
+import { createService } from '../src/operations.js';
 
 const now = '2026-12-16T12:00:00.000Z';
 
@@ -31,6 +32,63 @@ function insertTask(db: DatabaseSync, taskId: string, projectId: string, number:
 function insertProject(db: DatabaseSync, projectId: string): void {
   db.prepare('INSERT INTO projects(id, name, created_at) VALUES (?, ?, ?)').run(projectId, 'Project', now);
 }
+
+function restoreV3Schema(db: DatabaseSync): void {
+  if (db.prepare('PRAGMA user_version').get()?.user_version === 3) return;
+  db.exec(`
+    DROP INDEX tasks_by_column;
+    ALTER TABLE tasks DROP COLUMN column_id;
+    ALTER TABLE task_transitions DROP COLUMN from_column_id;
+    ALTER TABLE task_transitions DROP COLUMN to_column_id;
+    ALTER TABLE task_transitions DROP COLUMN from_column_label;
+    ALTER TABLE task_transitions DROP COLUMN to_column_label;
+    ALTER TABLE projects DROP COLUMN board_columns_json;
+    ALTER TABLE projects DROP COLUMN board_columns_version;
+    ALTER TABLE settings DROP COLUMN board_columns_json;
+    ALTER TABLE settings DROP COLUMN board_columns_version;
+    DROP TABLE custom_board_column_keys;
+    PRAGMA user_version = 3;
+  `);
+}
+
+test('upgrading v3 resolves old task and transition columns and preserves the original create replay', (t) => {
+  const path = databasePath(t);
+  const store = openStore(path);
+  const actor = { role: 'admin' as const, id: adminId(store.db) };
+  const project_id = id();
+  const input = { project_id, title: 'Keep this', request_id: id() };
+  let created;
+  try {
+    insertProject(store.db, project_id);
+    const { execute } = createService(store, () => now);
+    created = execute(actor, 'task_create', input);
+    execute(actor, 'task_move', { project_id, task_id: created.id, status: 'in_progress', expected_version: 1 });
+    store.db.prepare("UPDATE replays SET result_json = json_remove(result_json, '$.column_id')").run();
+    restoreV3Schema(store.db);
+  } finally {
+    store.close();
+  }
+  const reopened = openStore(path);
+  try {
+    const { execute } = createService(reopened, () => now);
+    const ref = { project_id, task_id: created.id };
+    const task = execute(actor, 'task_get', ref).task;
+    assert.equal(task.column_id, 'in_progress');
+    assert.equal(task.version, 2);
+    assert.equal(task.title, input.title);
+    const replay = execute(actor, 'task_create', input);
+    assert.deepEqual(replay, { ...created, column_id: 'todo' });
+    assert.equal(execute(actor, 'tasks_list', { project_id }).items.length, 1);
+    assert.deepEqual(execute(actor, 'history_list', ref).items
+      .map((row: { from_column_id: string | null; to_column_id: string }) => [row.from_column_id, row.to_column_id]),
+    [[null, 'todo'], ['todo', 'in_progress']]);
+    const board = execute(actor, 'board_get', { project_id, status: 'in_progress', column_id: 'in_progress' });
+    assert.deepEqual(board.items, [task]);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 4);
+  } finally {
+    reopened.close();
+  }
+});
 
 test('fresh stores initialize one admin and default installation settings without projects', () => {
   const store = openStore(':memory:');
@@ -66,6 +124,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
       VALUES (?, ?, ?, ?, 'status_changed', ?, ?, ?, 'Moved')
     `).run(event, project, task, admin, second, now, ackAt);
 
+    restoreV3Schema(db);
     // Reconstruct the affected v1 structures; other v1 tables are unchanged.
     db.exec(`
       DROP INDEX unique_comment_seq;
@@ -113,7 +172,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
         id: second, project_id: project, task_id: task, author: { role: 'admin', id: admin },
         body: 'Legacy comment', files: [], created_at: now, seq: 2,
       });
-      assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 4);
       assert.equal(adminId(reopened.db), admin);
       assert.deepEqual(
         { ...reopened.db.prepare('SELECT id, ack_at FROM inbox_events').get() },
@@ -138,8 +197,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
   }
 });
 
-test('upgrading v2 repairs a cached comment without changing an already complete replay', async (t) => {
-  const { createService } = await import('../src/operations.js');
+test('upgrading v2 repairs a cached comment without changing an already complete replay', (t) => {
   const path = databasePath(t);
   const store = openStore(path);
   const actor = { role: 'admin' as const, id: adminId(store.db) };
@@ -160,6 +218,7 @@ test('upgrading v2 repairs a cached comment without changing an already complete
     const { seq, ...legacyResponse } = second;
     assert.equal(seq, 2);
     setCached.run(JSON.stringify(legacyResponse), legacy.request_id);
+    restoreV3Schema(store.db);
     store.db.exec('PRAGMA user_version = 2');
   } finally {
     store.close();
@@ -172,7 +231,7 @@ test('upgrading v2 repairs a cached comment without changing an already complete
     assert.deepEqual(execute(actor, 'comments_list', { project_id, task_id }).items, [first, second]);
     assert.equal(reopened.db.prepare('SELECT result_json FROM replays WHERE request_id = ?')
       .get(complete.request_id)?.result_json, JSON.stringify(first, null, 2));
-    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 4);
   } finally {
     reopened.close();
   }

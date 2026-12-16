@@ -238,6 +238,30 @@ const migrations = [
       AND json_type(replays.result_json, '$.seq') IS NULL
       AND json_extract(replays.result_json, '$.id') = comments.id;
   `,
+  `
+    ALTER TABLE settings ADD COLUMN board_columns_json TEXT
+      CHECK (board_columns_json IS NULL OR (json_valid(board_columns_json) AND json_type(board_columns_json) = 'array'));
+    ALTER TABLE settings ADD COLUMN board_columns_version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE projects ADD COLUMN board_columns_json TEXT
+      CHECK (board_columns_json IS NULL OR (json_valid(board_columns_json) AND json_type(board_columns_json) = 'array'));
+    ALTER TABLE projects ADD COLUMN board_columns_version INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE custom_board_column_keys (
+      id TEXT PRIMARY KEY,
+      status TEXT NOT NULL CHECK (status IN ('todo', 'in_progress', 'review', 'done'))
+    ) STRICT;
+
+    -- A null column_id in pre-upgrade rows means the canonical column for status.
+    ALTER TABLE tasks ADD COLUMN column_id TEXT;
+    CREATE INDEX tasks_by_column ON tasks(COALESCE(column_id, status), project_id, archived, number);
+    ALTER TABLE task_transitions ADD COLUMN from_column_id TEXT;
+    ALTER TABLE task_transitions ADD COLUMN to_column_id TEXT;
+    ALTER TABLE task_transitions ADD COLUMN from_column_label TEXT;
+    ALTER TABLE task_transitions ADD COLUMN to_column_label TEXT;
+
+    -- Use the original result, even when the task has since moved to another column.
+    UPDATE replays SET result_json = json_set(result_json, '$.column_id', json_extract(result_json, '$.status'))
+    WHERE operation = 'task_create' AND json_type(result_json, '$.column_id') IS NULL;
+  `,
 ];
 
 export interface Store {

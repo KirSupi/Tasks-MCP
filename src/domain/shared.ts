@@ -11,8 +11,11 @@ export function getTask(ctx: Context, input: any, write?: boolean): any {
   if (!row) fail('not_found', ['Task not found', 'Задача не найдена']);
   if (write && row.archived) fail('conflict', ['Task is archived', 'Задача находится в архиве']);
 
-  const { created_by_id, author_role, archived, ...task } = row;
-  return { ...task, archived: Boolean(archived), created_by: { role: author_role, id: created_by_id } };
+  const { created_by_id, author_role, archived, column_id, ...task } = row;
+  return {
+    ...task, column_id: column_id ?? task.status, archived: Boolean(archived),
+    created_by: { role: author_role, id: created_by_id },
+  };
 }
 
 export function admin(ctx: Context): Principal {
