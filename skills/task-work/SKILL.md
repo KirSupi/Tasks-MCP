@@ -17,6 +17,34 @@ UUID within 30 days. Changing the arguments under that UUID causes `conflict`.
 
 ## 1. Find the task and read the evidence
 
+### Choose an exact board column
+
+If the user names a column, look it up in this project before filtering or
+moving. Multiple columns can share a workflow `status`. For example, if
+Testing is enabled alongside Review, use its `id` as `column_id`:
+
+```text
+board_statuses_get({"project_id":"11000000-0000-4000-8000-000000000001"})
+tasks_list({"project_id":"11000000-0000-4000-8000-000000000001","status":"review","column_id":"testing"})
+```
+
+Match an enabled entry in `columns` by `name` or, when null, its matching
+`defaults` entry's `labels`. Use the returned ID, not the displayed name.
+If the column was disabled or renamed, refresh the list and clarify the
+destination rather than moving to a different column.
+
+- **All review work:** filter by `status: "review"` alone.
+- **Only Testing:** include `column_id: "testing"` as shown above.
+- **Submit to Testing:** add `"column_id": "testing"` alongside
+  `"status": "review"` in the `task_move` report in section 5.
+- **Move within review:** omit `results`. This keeps the existing report
+  and does not request another review. To resubmit, return to `in_progress`
+  first, then submit a new report.
+
+Omitting `column_id` on a move selects the enabled canonical column or
+the first enabled column in that category. A custom label does not grant
+permission to close a task or bypass the review report.
+
 If you have the task UUID, go straight to `task_get`. Otherwise, look up
 your assignment by number. A search for `17` also matches titles containing
 those digits. Verify `number` before using the returned `id` as `task_id`.
