@@ -212,7 +212,7 @@ export default function Board(props: Props) {
 function ProjectBoard({ project, alternateMark, identity, access, refresh, settings, settingsFailure, readyQuery, onQueryChange, onRefresh,
   getProjectDialogGeneration, onOpen, onCreate }: Props) {
   useLanguage();
-  const [archive, setArchive] = useState(false);
+  const [archiveRequested, setArchive] = useState(false);
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [showAssignees, setShowAssignees] = useState(() => readAssigneeVisibility(identity));
@@ -234,6 +234,8 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
   const boardScroll = useRef<HTMLDivElement>(null);
   const participants = access?.participants ?? [];
   const capabilities = access?.capabilities;
+  const canViewArchive = !!capabilities?.archive_tasks;
+  const archive = canViewArchive && archiveRequested;
   const selectedAssignee = assigneeId === 'unassigned' || participants.some(actor => actor.id === assigneeId)
     ? assigneeId : '';
   const normalizedSearch = search.trim().replace(/^#(?=\d+$)/, '');
@@ -269,6 +271,10 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
   useEffect(() => {
     onQueryChange(queryKey);
   }, [onQueryChange, queryKey]);
+
+  useEffect(() => {
+    if (!canViewArchive) setArchive(false);
+  }, [canViewArchive]);
 
   useEffect(() => {
     if (!settings || recoveredVersion.current === settings.version) return;
@@ -409,9 +415,9 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
     if (archive || readOnly || project.archived || !capabilities?.assign_tasks || (task.status === 'done' && !capabilities.approve_tasks)) {
       return <span className="board-assignee" title={name}><AssigneeMark participant={participant}/><span>{name}</span></span>;
     }
-    return <AssigneePicker className="board-assignment-trigger" identity={identity} participants={participants}
+     return <AssigneePicker className="board-assignment-trigger" identity={identity} participants={participants}
       value={task.assignee_id} disabled={!!pending} onChange={id => { void changeTask(task, 'assign', id); }}
-      label={t(`Assign ${task.title}: ${name}`, `Назначить исполнителя — ${task.title}: ${name}`)}/>;
+      label={t(`Assign ${task.title}`, `Назначить исполнителя — ${task.title}`)}/>;
   }
 
   const assigneeToggleLabel = t('Show assignees', 'Показывать исполнителей');
@@ -449,9 +455,9 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
             <button type="button" aria-pressed={!archive} onClick={() => switchView(false)}>
               <Columns2 aria-hidden="true" /> {t('Board', 'Доска')}
             </button>
-            <button type="button" aria-pressed={archive} onClick={() => switchView(true)}>
-              <Archive aria-hidden="true" /> {t('Archive', 'Архив')}
-            </button>
+             {canViewArchive && <button type="button" aria-pressed={archive} onClick={() => switchView(true)}>
+               <Archive aria-hidden="true" /> {t('Archive', 'Архив')}
+             </button>}
           </div>
           <div className="board-toolbar-actions" role="group" aria-label={t('Task controls', 'Управление задачами')}>
             <label className="board-search">

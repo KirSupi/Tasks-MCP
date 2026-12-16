@@ -270,20 +270,22 @@ function usePendingFiles() {
   };
 }
 
-function FilePicker({ label, pending, busy }: { label: string; pending: ReturnType<typeof usePendingFiles>; busy: boolean }) {
+function FilePicker({ label, pending, busy, allowAdd = true }: {
+  label: string; pending: ReturnType<typeof usePendingFiles>; busy: boolean; allowAdd?: boolean;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const labelId = useId();
   const count = pending.drafts.length;
   return <div className="task-panels-picker">
     <span id={labelId}>{label}</span>
-    <input ref={input} type="file" hidden multiple disabled={busy} onChange={event => {
+    {allowAdd && <input ref={input} type="file" hidden multiple disabled={busy} onChange={event => {
       pending.add(event.currentTarget.files);
       event.currentTarget.value = "";
-    }} />
+    }} />}
     <div className="task-panels-picker-actions">
-      <Button variant="outline" disabled={busy} aria-describedby={labelId} onClick={() => input.current?.click()}>
+      {allowAdd && <Button variant="outline" disabled={busy} aria-describedby={labelId} onClick={() => input.current?.click()}>
         <Paperclip aria-hidden="true" />{t("Choose files", "Выбрать файлы")}
-      </Button>
+      </Button>}
       <span className="muted" role="status">{count
         ? t(`Selected files: ${count}`, `Выбрано файлов: ${count}`)
         : t("No files selected", "Файлы не выбраны")}</span>
@@ -372,12 +374,16 @@ function Discussion({ scope, label, readOnly, canAttach, onRefresh, onDraftChang
   const [showAttachments, setShowAttachments] = useState(false);
   const attachmentsId = useId();
   const heading = compact ? t("Activity", "Активность") : t("Discussion", "Обсуждение");
-  usePanelDraft(onDraftChange, "discussion", Boolean(body || (canAttach && pending.drafts.length)));
+  const hasFiles = pending.drafts.length > 0;
+  const blockedFiles = hasFiles && !canAttach;
+  const canPost = !readOnly && !blockedFiles && (body.trim().length > 0 || hasFiles);
+  usePanelDraft(onDraftChange, "discussion", Boolean(body || hasFiles));
 
   async function post() {
+    if (!canPost) return;
     setPublished(false);
     const file_ids: string[] = [];
-    if (canAttach) for (const draft of pending.drafts) file_ids.push((await uploadDraft(scope.project_id, draft)).id);
+    for (const draft of pending.drafts) file_ids.push((await uploadDraft(scope.project_id, draft)).id);
     const input = { ...scope, body: body.trim() ? body : "", file_ids };
     let added: Comment;
     try {
@@ -422,14 +428,21 @@ function Discussion({ scope, label, readOnly, canAttach, onRefresh, onDraftChang
     </ul>
     <PageControls page={page} empty={compact ? "" : t("No comments yet.", "Комментариев пока нет.")} />
     {published && <p className="muted" role="status">{t("Comment posted.", "Комментарий опубликован.")}</p>}
-    {!readOnly && <form className="task-panels-form task-panels-composer" onSubmit={event => { event.preventDefault(); void action.run(post); }}>
+    {(!readOnly || body || hasFiles) && <form className="task-panels-form task-panels-composer" onSubmit={event => {
+      event.preventDefault();
+      if (canPost) void action.run(post);
+    }}>
       <label className="task-panels-field">
         <span className={compact ? "task-card-visually-hidden" : undefined}>{t("Comment", "Комментарий")}</span>
         <textarea className="ui-input task-card-grow" rows={2} placeholder={t("Write a comment…", "Напишите комментарий…")} value={body}
-          disabled={action.busy} onChange={event => { setBody(event.target.value); setPublished(false); }} />
+           readOnly={readOnly} disabled={action.busy} onChange={event => { setBody(event.target.value); setPublished(false); }} />
       </label>
-      {canAttach && <div id={attachmentsId} hidden={compact && !showAttachments && !pending.drafts.length}>
-        <FilePicker label={t("Comment attachments", "Файлы к комментарию")} pending={pending} busy={action.busy} />
+      {(canAttach || hasFiles) && <div id={attachmentsId} hidden={compact && !showAttachments && !hasFiles}>
+        <FilePicker label={t("Comment attachments", "Файлы к комментарию")} pending={pending} busy={action.busy} allowAdd={canAttach} />
+        {blockedFiles && <p className="muted" role="status">{t(
+          "You can no longer attach files to this task. Remove the selected files before posting.",
+          "К этой задаче больше нельзя прикреплять файлы. Уберите выбранные файлы перед публикацией.",
+        )}</p>}
       </div>}
       {action.error && <p className="error" role="alert">{action.error}</p>}
       <div className="task-panels-composer-actions">
@@ -437,9 +450,9 @@ function Discussion({ scope, label, readOnly, canAttach, onRefresh, onDraftChang
           aria-label={t("Comment attachments", "Файлы к комментарию")} title={t("Comment attachments", "Файлы к комментарию")}
           aria-expanded={showAttachments || !!pending.drafts.length} aria-controls={attachmentsId}
           onClick={() => setShowAttachments(open => !open)}><Paperclip aria-hidden="true" /></Button>}
-        <Button type="submit" variant={compact ? "outline" : "default"} disabled={action.busy || (!body.trim() && !(canAttach && pending.drafts.length))}>
+        {!readOnly && <Button type="submit" variant={compact ? "outline" : "default"} disabled={action.busy || !canPost}>
           <Send aria-hidden="true" />{action.busy ? t("Posting…", "Публикация…") : t("Post comment", "Отправить комментарий")}
-        </Button>
+        </Button>}
       </div>
     </form>}
   </section>;
@@ -451,6 +464,7 @@ function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange, on
   usePanelDraft(onDraftChange, "files", Boolean(pending.drafts.length));
 
   async function attach() {
+    if (readOnly) return;
     let attached = false;
     try {
       for (const draft of pending.drafts) {
@@ -477,12 +491,17 @@ function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange, on
     {files.length ? <ul className="task-panels-list">
       {files.map(file => <FileRow key={file.id} file={file} projectId={scope.project_id} label={label} />)}
     </ul> : <p className="task-panels-empty">{t("No files attached to this task yet.", "К карточке ещё не прикрепили файлы.")}</p>}
-    {!readOnly && <form className="task-panels-form" onSubmit={event => { event.preventDefault(); void action.run(attach); }}>
-      <FilePicker label={t("Add files to the task", "Добавить файлы к задаче")} pending={pending} busy={action.busy} />
-      {action.error && <p className="error" role="alert">{action.error}</p>}
-      <Button type="submit" variant="outline" disabled={action.busy || !pending.drafts.length}>
-        {action.busy ? t("Uploading…", "Загрузка…") : t("Attach to task", "Прикрепить к задаче")}
-      </Button>
+    {(!readOnly || pending.drafts.length > 0) && <form className="task-panels-form" onSubmit={event => {
+      event.preventDefault();
+      if (!readOnly) void action.run(attach);
+    }}>
+       <FilePicker label={t("Files selected for this task", "Файлы, выбранные для задачи")} pending={pending}
+         busy={action.busy} allowAdd={!readOnly} />
+       {action.error && <p className="error" role="alert">{action.error}</p>}
+       {readOnly ? <p className="muted" role="status">{t("You can no longer attach these files.", "Эти файлы больше нельзя прикрепить.")}</p>
+       : <Button type="submit" variant="outline" disabled={action.busy || !pending.drafts.length}>
+         {action.busy ? t("Uploading…", "Загрузка…") : t("Attach to task", "Прикрепить к задаче")}
+       </Button>}
     </form>}
   </section>;
 }

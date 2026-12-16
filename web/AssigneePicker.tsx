@@ -39,7 +39,8 @@ export function AssigneePicker({ value, participants, identity, onChange, label,
   const search = query.trim().toLocaleLowerCase();
   const visible = participants.filter(actor => participantName(actor).toLocaleLowerCase().includes(search));
   const self = participants.find(actor => actor.id === identity.id);
-  const name = participant?.name ?? assigneeName(value, participants);
+  const qualifiedName = assigneeName(value, participants);
+  const accessibleLabel = `${label}: ${qualifiedName}`;
 
   function choose(id: string | null) {
     setOpen(false);
@@ -79,16 +80,20 @@ export function AssigneePicker({ value, participants, identity, onChange, label,
 
   return <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery(''); }}>
     <PopoverTrigger asChild>
-      <Button variant="outline" className={`assignment-trigger ${className ?? ''}`} aria-label={label} title={label}
+      <Button variant="outline" className={`assignment-trigger ${className ?? ''}`} aria-label={accessibleLabel} title={accessibleLabel}
         data-card-action="" disabled={disabled}>
-        <AssigneeMark participant={participant}/><span>{name}</span>
+        <AssigneeMark participant={participant}/>
+        <span className="assignment-trigger-copy">
+          <span>{participant?.name ?? qualifiedName}</span>
+          {participant?.owner && <small>{t('Owner:', 'Владелец:')} {participant.owner.name}</small>}
+        </span>
       </Button>
     </PopoverTrigger>
-    <PopoverContent ref={panel} className="assignment-popover" align="start" aria-label={t('Choose assignee', 'Выбрать исполнителя')}
+    <PopoverContent ref={panel} className="assignment-popover" align="start" collisionPadding={10} aria-label={t('Choose assignee', 'Выбрать исполнителя')}
       onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keyboard}>
       <label className="assignment-search"><Search size={14} aria-hidden="true"/>
         <Input ref={input} value={query} onChange={event => setQuery(event.target.value)} autoComplete="off"
-          aria-label={t('Search assignees', 'Поиск исполнителей')} placeholder={t('Search assignees…', 'Поиск исполнителей…')}/>
+          aria-label={t('Search assignees', 'Поиск исполнителей')} placeholder={t('Search assignees', 'Поиск исполнителей')}/>
       </label>
       <div className="assignment-results">
         {!search && <div className="assignment-shortcuts">

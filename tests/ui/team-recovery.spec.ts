@@ -64,7 +64,7 @@ async function seed(request: APIRequestContext, baseURL: string) {
     project_id: team.id, task_id: work.id, expected_version: work.version,
     patch: { assignee_id: bob.person.id },
   });
-  return { adminKey, alice, bob, team, work };
+  return { adminKey, alice, bob, team, work, agent };
 }
 
 async function login(page: Page, secret: string, first = true) {
@@ -101,6 +101,9 @@ test('member has a personal inbox and cannot manage its project @roles', async (
   const row = page.getByRole('article').filter({ has: page.getByRole('link', { name: team.name }) });
   await expect(row.getByText('Alice Reed', { exact: false })).toBeVisible();
   await expect(row.getByRole('button', { name: /Actions/ })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Board', exact: true }).click();
+  await expect(page.getByRole('heading', { name: team.name })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Inbox', exact: true }).click();
   await expect(page.getByText('My inbox', { exact: true })).toBeVisible();
   await expect(page.getByText('Task assigned', { exact: true })).toBeVisible();
@@ -164,6 +167,82 @@ test('the actor binding rejects a stale draft even without a cross-tab storage e
   expect((await response).status()).toBe(401);
   await expect(draft).toBeHidden();
   await expect(page.getByText('Draft from the previous account', { exact: true })).toHaveCount(0);
+});
+
+test('stale sign-out leaves the replacement browser session active @stale', async ({ page, context, baseURL, teamData: { alice, bob } }) => {
+  await login(page, alice.key.secret);
+  await expect(page.getByRole('region', { name: 'Kanban board' }).getByText('1 task', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /Personal account/ }).click();
+  const switched = await context.request.post('/api/v1/session', {
+    headers: { Origin: baseURL!, Authorization: `Bearer ${bob.key.secret}` },
+  });
+  expect(switched.ok()).toBe(true);
+  const logout = page.waitForResponse(entry => entry.url().endsWith('/api/v1/session') && entry.request().method() === 'DELETE');
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  const response = await logout;
+  expect(response.request().headers()['x-tracker-actor']).toBe(alice.person.id);
+  expect(response.status()).toBe(401);
+  const current = await operation<OperationResult<'identity_get'>>(context.request, baseURL!, 'identity_get');
+  expect(current.id).toBe(bob.person.id);
+  await expect(page.getByRole('button', { name: 'Bob Vale Personal account' })).toBeVisible();
+});
+
+test('a new effective grant invalidates a previously confirmed removal @credentials', async ({ page, request, baseURL, teamData: { alice, team, agent } }) => {
+  await operation(request, baseURL!, 'agent_access_set', { agent_id: agent.id, project_ids: [], grant_mode: 'all' });
+  await login(page, alice.key.secret);
+  await page.getByRole('link', { name: 'AI agents', exact: true }).click();
+  const row = page.getByRole('listitem').filter({ hasText: agent.name });
+  await row.getByRole('button', { name: 'Manage access' }).click();
+  const scope = row.getByRole('combobox', { name: 'Access scope' });
+  await scope.selectOption('selected');
+  await row.getByRole('button', { name: 'Save access' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Revoke project access?' });
+  await expect(confirm.getByText(team.name, { exact: false })).toBeVisible();
+  const newProject = await createProject(request, baseURL!, 'New inherited project');
+  const attempted = page.waitForResponse(entry => entry.url().endsWith('/operations/agent_access_set'));
+  await confirm.getByRole('button', { name: 'Revoke access' }).click();
+  expect((await attempted).status()).toBe(409);
+  await expect(confirm).toBeHidden();
+  await expect(scope).toHaveValue('all');
+  await expect(row.getByRole('button', { name: 'Save access' })).toBeDisabled();
+  await scope.selectOption('selected');
+  await row.getByRole('button', { name: 'Save access' }).click();
+  await expect(confirm.getByText(newProject.name, { exact: false })).toBeVisible();
+  await confirm.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(row.getByText('No project access', { exact: true })).toBeVisible();
+});
+
+test('duplicate names stay identifiable when provisioning and revoking credentials @credentials', async ({ page, request, baseURL, teamData: { adminKey, alice, bob, agent } }) => {
+  await request.post('/api/v1/session', { headers: { Origin: baseURL!, Authorization: `Bearer ${adminKey}` } });
+  const duplicatePerson = await operation<OperationResult<'person_create'>>(request, baseURL!, 'person_create', { name: alice.person.name });
+  const duplicateAgent = await operation<OperationResult<'agent_create'>>(request, baseURL!, 'agent_create', {
+    name: agent.name, request_id: randomUUID(), owner_id: bob.person.id,
+  });
+  await login(page, adminKey);
+  await page.getByRole('link', { name: 'AI agents', exact: true }).click();
+  await page.getByRole('button', { name: 'New connection' }).click();
+  const enrollment = page.getByRole('dialog', { name: 'New connection' });
+  const owner = enrollment.getByRole('combobox', { name: 'Agent owner' });
+  await expect(owner.getByRole('option', { name: new RegExp(`Alice Reed.*${alice.person.id}`) })).toHaveCount(1);
+  await expect(owner.getByRole('option', { name: new RegExp(`Alice Reed.*${duplicatePerson.person.id}`) })).toHaveCount(1);
+  await owner.selectOption(duplicatePerson.person.id);
+  await expect(owner).toHaveAccessibleDescription(`Account ID: ${duplicatePerson.person.id}`);
+  await enrollment.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const keyOwners = page.getByRole('combobox', { name: 'Key owner' });
+  await expect(keyOwners.getByRole('option', { name: new RegExp(`Studio bot.*${agent.id}`) })).toHaveCount(1);
+  await expect(keyOwners.getByRole('option', { name: new RegExp(`Studio bot.*${duplicateAgent.id}`) })).toHaveCount(1);
+  await keyOwners.selectOption(duplicateAgent.id);
+  await expect(keyOwners).toHaveAccessibleDescription(new RegExp(duplicateAgent.id));
+  await page.getByRole('textbox', { name: 'Key name' }).fill('Duplicate display name key');
+  await page.getByRole('button', { name: 'Create key' }).click();
+  const secret = page.getByRole('dialog', { name: 'Key created' });
+  await expect(secret.getByRole('button', { name: 'Copy key' })).toHaveClass(/\bui-button-primary\b/);
+  await secret.getByRole('button', { name: 'Close', exact: true }).click();
+  const row = page.getByRole('listitem').filter({ hasText: 'Duplicate display name key' });
+  await expect(row).toContainText(duplicateAgent.id);
+  await row.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Revoke key?' })).toContainText(duplicateAgent.id);
 });
 
 test('credentials can enroll a pending agent and revoke its dedicated connection @credentials', async ({ page, baseURL, teamData: { alice, team } }) => {
@@ -238,15 +317,53 @@ test('assignment is hidden on the board until enabled and the picker searches by
   const agent = page.getByRole('button', { name: /Studio bot/ });
   await expect(agent).toBeFocused();
   await agent.press('Enter');
-  await expect(marker).toHaveAccessibleName(/Studio bot/);
+  await expect(marker).toHaveAccessibleName(/Studio bot.*Alice Reed/);
+  await expect(marker).toContainText('Alice Reed');
   await page.getByRole('button', { name: work.title, exact: true }).click();
-  await page.getByRole('dialog', { name: work.title }).getByRole('button', { name: /Assignee: Studio bot/ }).click();
+  const card = page.getByRole('dialog', { name: work.title });
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  const editPicker = card.getByRole('button', { name: /Assignee: Studio bot.*Alice Reed/ });
+  await expect(editPicker).toContainText('Alice Reed');
+  await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await card.getByRole('button', { name: /Assignee: Studio bot.*Alice Reed/ }).click();
   await page.getByRole('button', { name: 'Assign to me' }).click();
   const assigned = page.getByRole('button', { name: /Assignee: Alice Reed/ });
   await expect(assigned).toBeVisible();
   await assigned.click();
   await page.getByRole('button', { name: 'Clear assignment' }).click();
   await expect(page.getByRole('button', { name: /Assignee: Unassigned/ })).toBeVisible();
+});
+
+test('selected comment files remain removable and block posting when a task becomes read-only for attachments @roles', async ({ page, request, baseURL, teamData: { bob, team, work } }) => {
+  await login(page, bob.key.secret);
+  const scope = { project_id: team.id, task_id: work.id };
+  await operation(page.request, baseURL!, 'reminder_set', {
+    ...scope, recipient: { id: bob.person.id, role: 'human' }, text: 'Draft lifecycle reminder',
+    due_at: '2100-01-01T00:00:00Z', request_id: randomUUID(),
+  });
+  await page.getByRole('button', { name: work.title, exact: true }).click();
+  const card = page.getByRole('dialog', { name: work.title });
+  await card.getByRole('tab', { name: 'Discussion and files' }).click();
+  const discussion = card.getByRole('region', { name: 'Discussion', exact: true });
+  const chooser = page.waitForEvent('filechooser');
+  await discussion.getByRole('button', { name: 'Choose files' }).click();
+  await (await chooser).setFiles({ name: 'draft-review.txt', mimeType: 'text/plain', buffer: Buffer.from('planned attachment') });
+  await expect(discussion.getByRole('button', { name: 'Remove draft-review.txt' })).toBeVisible();
+  const task = await operation<OperationResult<'task_get'>>(request, baseURL!, 'task_get', scope);
+  await operation(request, baseURL!, 'task_move', { ...scope, expected_version: task.task.version, status: 'done' });
+  await card.getByRole('button', { name: 'Cancel reminder' }).click();
+  await expect(discussion.getByRole('button', { name: 'Choose files' })).toHaveCount(0);
+  const remove = discussion.getByRole('button', { name: 'Remove draft-review.txt' });
+  await expect(remove).toBeVisible();
+  await card.getByRole('button', { name: 'Close task card' }).click();
+  await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await discussion.getByRole('textbox', { name: 'Comment' }).fill('Send after resolving the attachment');
+  const post = discussion.getByRole('button', { name: 'Post comment' });
+  await expect(post).toBeDisabled();
+  await remove.click();
+  await post.click();
+  await expect(discussion.getByText('Send after resolving the attachment', { exact: true })).toBeVisible();
 });
 
 test('capture the real desktop and mobile team workflows @visual', async ({ browser, baseURL, teamData: { alice, team, work } }) => {
@@ -319,13 +436,31 @@ test('capture the real desktop and mobile team workflows @visual', async ({ brow
       await navigate('Board', 'Доска');
       await page.getByRole('button', { name: text('Display', 'Вид') }).click();
       await page.getByRole('menuitemcheckbox', { name: text('Show assignees', 'Показывать исполнителей') }).click();
-      await page.getByRole('button', { name: new RegExp(`${text('Assign', 'Назначить исполнителя')}.*${work.title}`) }).click();
+      const boardMarker = page.getByRole('button', { name: new RegExp(`${text('Assign', 'Назначить исполнителя')}.*${work.title}`) });
+      await boardMarker.click();
+      await page.getByRole('group', { name: text('AI agents', 'ИИ-агенты') }).getByRole('button', { name: /Studio bot/ }).click();
+      await expect(boardMarker).toHaveAccessibleName(/Studio bot.*Alice Reed/);
+      await boardMarker.click();
       await expect(page.getByRole('group', { name: text('AI agents', 'ИИ-агенты') })).toBeVisible();
       await capture('board-assignment');
       await page.keyboard.press('Escape');
       await page.getByRole('button', { name: work.title, exact: true }).click();
-      await page.getByRole('button', { name: new RegExp(`${text('Assignee', 'Исполнитель')}: Bob Vale`) }).click();
+      const currentAssignee = page.getByRole('button', { name: new RegExp(`${text('Assignee', 'Исполнитель')}: Studio bot.*Alice Reed`) });
+      if (mobile) {
+        const ownerLabel = currentAssignee.getByText(text('Owner: Alice Reed', 'Владелец: Alice Reed'), { exact: true });
+        const ownerIsReadable = await ownerLabel.evaluate(element => element.scrollWidth <= element.clientWidth);
+        expect(ownerIsReadable).toBe(true);
+      }
+      await currentAssignee.click();
       await expect(page.getByRole('group', { name: text('People', 'Люди') })).toBeVisible();
+      if (mobile) {
+        const picker = page.getByRole('dialog', { name: text('Choose assignee', 'Выбрать исполнителя') });
+        const bounds = (await picker.boundingBox())!;
+        expect(bounds.x).toBeGreaterThanOrEqual(8);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width - 8);
+        const shortcut = (await picker.getByRole('button', { name: text('Assign to me', 'Назначить мне') }).boundingBox())!;
+        expect(shortcut.height).toBeGreaterThanOrEqual(40);
+      }
       await capture('task-assignment');
     } finally {
       await context.close();

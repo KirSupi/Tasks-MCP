@@ -25,9 +25,24 @@
   max-width: 100%;
 }
 
-.assignment-trigger > span:last-child {
+.assignment-trigger-copy {
+  display: grid;
+  min-width: 0;
+  text-align: start;
+}
+
+.assignment-trigger-copy > * {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assignment-trigger-copy small {
+  color: var(--muted);
+  font-size: .6875rem;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .assignment-popover {
@@ -44,14 +59,15 @@
 
 .assignment-search > svg {
   position: absolute;
-  inset: 9px auto auto 8px;
+  inset: 50% auto auto 9px;
+  transform: translateY(-50%);
   color: var(--muted);
   pointer-events: none;
 }
 
 .assignment-search .ui-input {
   width: 100%;
-  padding-inline-start: 27px;
+  padding-inline: 29px 8px;
 }
 
 .assignment-results {
@@ -100,3 +116,7 @@
 .assignment-clear { width: 14px; text-align: center; }
 .project-access-members { list-style: none; padding: 0; margin: 0; }
 .project-access-members > li { border-top: 1px solid var(--line); padding-block: 4px; }
+
+@media (pointer: coarse), (max-width: 540px) {
+  .assignment-option, .assignment-search .ui-input, .assignment-trigger { min-height: 40px; }
+}

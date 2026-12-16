@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Copy, Plus } from 'lucide-react';
 import { api, ApiError, toLocal, uuid, type Project } from './api.js';
 import type { Agent, AgentConnection, CreatedKey, KeyInfo, ManagedAgent, Person, Principal } from '../src/contracts.js';
@@ -28,6 +28,16 @@ function keyDate(iso: string) {
     : new Date(`${local}Z`).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 }
 
+function qualifiedPerson(person: Person, people: Person[]) {
+  return people.some(other => other.id !== person.id && other.name === person.name)
+    ? `${person.name} · ${person.id}` : person.name;
+}
+
+function qualifiedAgent(agent: ManagedAgent, agents: ManagedAgent[], people: Person[]) {
+  const name = `${agent.name} · ${qualifiedPerson(agent.owner, people)}`;
+  return agents.some(other => other.id !== agent.id && other.name === agent.name) ? `${name} · ${agent.id}` : name;
+}
+
 export function Modal({ title, description, children, onClose, busy = false, returnFocus }: {
   title: string;
   description: string;
@@ -55,12 +65,18 @@ export function Modal({ title, description, children, onClose, busy = false, ret
 function OwnerSelect({ people, identity, value, onChange, disabled }: Pick<Props, 'people' | 'identity'> & {
   value: string; onChange: (value: string) => void; disabled: boolean;
 }) {
+  const id = useId();
   if (identity.role !== 'admin' || !people.some(person => person.id !== identity.id)) return null;
-  return <label className="workspace-admin-field">{t('Agent owner', 'Владелец агента')}
-    <select className="ui-input" value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>
-      {people.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+  const selected = people.find(person => person.id === value);
+  const ambiguous = selected && qualifiedPerson(selected, people) !== selected.name;
+  return <div className="workspace-admin-field">
+    <label htmlFor={id}>{t('Agent owner', 'Владелец агента')}</label>
+    <select id={id} className="ui-input" value={value} onChange={event => onChange(event.target.value)} disabled={disabled}
+      aria-describedby={ambiguous ? `${id}-identity` : undefined}>
+      {people.map(person => <option key={person.id} value={person.id}>{qualifiedPerson(person, people)}</option>)}
     </select>
-  </label>;
+    {ambiguous && <small id={`${id}-identity`} className="muted">{t('Account ID:', 'ID учётной записи:')} <code>{selected.id}</code></small>}
+  </div>;
 }
 
 function GrantFields({ projects, mode, selected, disabled, onMode, onSelection }: {
@@ -142,33 +158,65 @@ function NewAgent({ onChanged, identity, people }: Pick<Props, 'onChanged' | 'id
   </form>;
 }
 
-function AgentAccess({ agent, projects, onChanged, connections }: { agent: ManagedAgent; connections: AgentConnection[] } & Pick<Props, 'projects' | 'onChanged'>) {
-  const [baseline, setBaseline] = useState<{ ids: string[]; mode: ManagedAgent['grant_mode'] } | null>(null);
+type GrantSnapshot = Pick<ManagedAgent, 'project_ids' | 'selected_project_ids' | 'grant_mode'>;
+
+function AgentAccess({ agent, agentLabel, ownerLabel, projects, onChanged, connections }: {
+  agent: ManagedAgent; agentLabel: string; ownerLabel: string; connections: AgentConnection[];
+} & Pick<Props, 'projects' | 'onChanged'>) {
+  const [baseline, setBaseline] = useState<GrantSnapshot | null>(null);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [mode, setMode] = useState<ManagedAgent['grant_mode']>(agent.grant_mode);
   const [confirm, setConfirm] = useState(false);
   const [revoke, setRevoke] = useState<AgentConnection | null>(null);
   const [error, setError] = useState<Issue | null>(null);
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState<string[] | null>(null);
+  const [saved, setSaved] = useState<GrantSnapshot | null>(null);
+  const [reloadRequired, setReloadRequired] = useState(false);
+  const [latestProjects, setLatestProjects] = useState<Project[]>([]);
   const [copied, setCopied] = useState(false);
   const manageAccess = useRef<HTMLButtonElement>(null);
   const saveAccess = useRef<HTMLButtonElement>(null);
-  const current = saved ?? agent.project_ids;
-  const shownProjects = agent.enrolled ? current : agent.selected_project_ids;
+  const current = saved ?? agent;
+  const shownProjects = agent.enrolled ? current.project_ids : current.selected_project_ids;
   const editing = baseline !== null;
-  const original = baseline?.ids ?? agent.selected_project_ids;
+  const original = baseline?.selected_project_ids ?? current.selected_project_ids;
   const selected = draft ?? original;
-  const changed = mode !== baseline?.mode || selected.length !== original.length || selected.some(id => !original.includes(id));
-  const removed = mode === 'selected' ? current.filter(id => !selected.includes(id)) : [];
-  const removedNames = removed.map(id => projects.find(project => project.id === id)?.name ?? id).join(', ');
+  const changed = mode !== baseline?.grant_mode || selected.length !== original.length || selected.some(id => !original.includes(id));
+  const removed = mode === 'selected' ? (baseline?.project_ids ?? []).filter(id => !selected.includes(id)) : [];
+  const projectName = (id: string) => (projects.find(project => project.id === id) ?? latestProjects.find(project => project.id === id))?.name ?? id;
+  const removedNames = removed.map(projectName).join(', ');
 
   useEffect(() => { setSaved(null); }, [agent.project_ids]);
 
+  async function reloadAccess(requestedLanguage: ReturnType<typeof language>) {
+    setReloadRequired(true);
+    setConfirm(false);
+    try {
+      const [directory, projectList] = await Promise.all([
+        api<{ items: ManagedAgent[] }>('agent_directory'),
+        api<{ items: Project[] }>('projects_list', { include_archived: true }),
+      ]);
+      const latest = directory.items.find(item => item.id === agent.id);
+      if (!latest) {
+        onChanged();
+        return;
+      }
+      setLatestProjects(projectList.items);
+      setBaseline(latest);
+      setSaved(latest);
+      setMode(latest.grant_mode);
+      setDraft(null);
+      setReloadRequired(false);
+      setError(['Access changed. The latest access is loaded; review it and reapply your changes.',
+        'Доступ изменился. Проверьте загруженные настройки и внесите изменения заново.']);
+      onChanged();
+    } catch (cause) {
+      setError({ cause, requestedLanguage });
+    }
+  }
+
   async function save() {
-    if (!baseline || !changed || busy) return;
-    const conflictMessage: Issue = ['The agent’s access has changed. Refresh the workspace, check the current project list, and reapply your changes.',
-      'Доступ агента изменился. Обновите пространство, проверьте актуальный список проектов и внесите изменения заново.'];
+    if (!baseline || !changed || busy || reloadRequired) return;
     setBusy(true);
     setError(null);
     const requestedLanguage = language();
@@ -177,18 +225,18 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
         agent_id: agent.id,
         project_ids: selected,
         grant_mode: mode,
-        expected_grant_mode: baseline.mode,
-        expected_project_ids: baseline.ids,
+        expected_grant_mode: baseline.grant_mode,
+        expected_project_ids: baseline.selected_project_ids,
+        expected_effective_project_ids: baseline.project_ids,
       });
-      setSaved(updated.project_ids);
+      setSaved({ project_ids: updated.project_ids, selected_project_ids: selected, grant_mode: mode });
       setDraft(null);
       setConfirm(false);
       setBaseline(null);
       onChanged();
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === 'conflict') {
-        setConfirm(false);
-        setError(conflictMessage);
+        await reloadAccess(requestedLanguage);
       } else {
         setError({ cause: failure, requestedLanguage });
       }
@@ -226,7 +274,7 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
     <div className="workspace-admin-list-heading">
       <div>
         <strong>{agent.name}</strong>
-        <p className="muted">{t('Owner:', 'Владелец:')} {agent.owner.name}
+        <p className="muted">{t('Owner:', 'Владелец:')} {ownerLabel}
           {!agent.enrolled && <> · {t('Pending connection', 'Ожидает подключения')}</>}</p>
         <p className="muted workspace-admin-agent-id">{t('Agent ID:', 'ID агента:')} <code>{agent.id}</code></p>
       </div>
@@ -235,23 +283,24 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
           {copied ? t('ID copied', 'ID скопирован') : t('Copy ID', 'Скопировать ID')}
         </Button>
         <Button variant="outline" ref={manageAccess} aria-expanded={editing} disabled={busy} onClick={() => {
-          setBaseline(editing ? null : { ids: agent.selected_project_ids, mode: agent.grant_mode });
-          setMode(agent.grant_mode);
+          setBaseline(editing ? null : current);
+          setMode(current.grant_mode);
           setDraft(null);
           setError(null);
         }}>{editing ? t('Cancel', 'Отмена') : t('Manage access', 'Настроить доступ')}</Button>
       </div>
     </div>
     {!editing && <div className="workspace-admin-tags">
-      {agent.grant_mode === 'all' && <span className="shell-status" data-tone="accent">{t('All owner projects', 'Все проекты владельца')}</span>}
-      {shownProjects.length === 0 && agent.grant_mode === 'selected' && <span className="muted">{t('No project access', 'Нет доступа к проектам')}</span>}
+      {current.grant_mode === 'all' && <span className="shell-status" data-tone="accent">{t('All owner projects', 'Все проекты владельца')}</span>}
+      {shownProjects.length === 0 && current.grant_mode === 'selected' && <span className="muted">{t('No project access', 'Нет доступа к проектам')}</span>}
       {shownProjects.map(id => {
         const project = projects.find(item => item.id === id);
-        return <span className="workspace-admin-tag" key={id}>{project?.name ?? id}{project?.archived && t(' · archived', ' · архив')}</span>;
+        return <span className="workspace-admin-tag" key={id}>{projectName(id)}{project?.archived && t(' · archived', ' · архив')}</span>;
       })}
     </div>}
     {editing && <form className="workspace-admin-form" onSubmit={event => {
-      event.preventDefault();
+       event.preventDefault();
+       if (reloadRequired) return;
       if (removed.length) {
         setError(null);
         setConfirm(true);
@@ -259,24 +308,32 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
         void save();
       }
     }}>
-      <GrantFields projects={projects} mode={mode} selected={selected} disabled={busy} onMode={setMode} onSelection={setDraft}/>
-      <div className="workspace-admin-actions">
-        <Button ref={saveAccess} type="submit" disabled={busy || !changed}>
+       <GrantFields projects={projects} mode={mode} selected={selected} disabled={busy || reloadRequired} onMode={setMode} onSelection={setDraft}/>
+       <div className="workspace-admin-actions">
+         {reloadRequired && <Button variant="outline" disabled={busy} onClick={async () => {
+           setBusy(true);
+           await reloadAccess(language());
+           setBusy(false);
+         }}>{t('Reload access', 'Обновить доступ')}</Button>}
+         <Button ref={saveAccess} type="submit" disabled={busy || reloadRequired || !changed}>
           {busy ? t('Saving…', 'Сохранение…') : t('Save access', 'Сохранить доступ')}
         </Button>
       </div>
     </form>}
     {connections.map(connection => <div className="workspace-admin-list-heading" key={connection.id}>
-      <small className="muted">{connection.revoked_at ? t('Connection revoked', 'Подключение отозвано') : t('Connection issued', 'Подключение создано')}
-        {' · '}{keyDate(connection.revoked_at ?? connection.created_at)}</small>
+       <div><small className="muted">{connection.revoked_at ? t('Connection revoked', 'Подключение отозвано') : t('Connection issued', 'Подключение создано')}
+         {' · '}{keyDate(connection.revoked_at ?? connection.created_at)}</small>
+         {connections.length > 1 && <p className="muted">{t('Connection ID:', 'ID подключения:')} {connection.id}</p>}
+       </div>
       {!connection.revoked_at && <Button variant="outline" disabled={busy} onClick={() => { setError(null); setRevoke(connection); }}>
         {t('Revoke connection', 'Отозвать подключение')}
       </Button>}
     </div>)}
     {!confirm && !revoke && error && <p className="error" role="alert">{errorMessage(error)}</p>}
     {revoke && <Modal title={t('Revoke connection?', 'Отозвать подключение?')}
-      description={t('The client will be disconnected. Any separate keys for this agent will still work.', 'Клиент будет отключён. Отдельные ключи этого агента останутся действующими.')}
-      onClose={() => setRevoke(null)} busy={busy} returnFocus={() => manageAccess.current}>
+       description={t('The client will be disconnected. Any separate keys for this agent will still work.', 'Клиент будет отключён. Отдельные ключи этого агента останутся действующими.')}
+       onClose={() => setRevoke(null)} busy={busy} returnFocus={() => manageAccess.current}>
+       <p className="muted">{t('Agent:', 'Агент:')} {agentLabel} · {t('Connection ID:', 'ID подключения:')} <code>{revoke.id}</code></p>
       {error && <p className="error" role="alert">{errorMessage(error)}</p>}
       <div className="workspace-admin-actions">
         <Button variant="outline" disabled={busy} onClick={() => setRevoke(null)}>{t('Cancel', 'Отмена')}</Button>
@@ -284,7 +341,7 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
       </div>
     </Modal>}
     {confirm && <Modal title={t('Revoke project access?', 'Отозвать доступ к проектам?')}
-      description={t(`Agent “${agent.name}” will lose access to these projects: ${removedNames}.`, `Агент «${agent.name}» потеряет доступ к проектам: ${removedNames}.`)}
+       description={t(`Agent “${agentLabel}” will lose access to these projects: ${removedNames}.`, `Агент «${agentLabel}» потеряет доступ к проектам: ${removedNames}.`)}
       onClose={() => setConfirm(false)} busy={busy} returnFocus={() => saveAccess.current ?? manageAccess.current}>
       <p className="muted">{t('Active assignments will be removed and pending reminders will be canceled.', 'Активные назначения будут сняты, ожидающие напоминания отменены.')}</p>
       {error && <p className="error" role="alert">{errorMessage(error)}</p>}
@@ -298,8 +355,9 @@ function AgentAccess({ agent, projects, onChanged, connections }: { agent: Manag
   </li>;
 }
 
-export function SecretDialog({ secret, onClose, returnFocus, connection = false }: {
-  secret: { name: string; secret: string }; onClose: () => void; returnFocus: () => HTMLElement | null; connection?: boolean;
+export function SecretDialog({ secret, subject, onClose, returnFocus, connection = false }: {
+  secret: { name: string; secret: string }; subject?: string; onClose: () => void;
+  returnFocus: () => HTMLElement | null; connection?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -321,7 +379,10 @@ export function SecretDialog({ secret, onClose, returnFocus, connection = false 
   }
 
   return <Modal title={connection ? t('Connection created', 'Подключение создано') : t('Key created', 'Ключ создан')} onClose={onClose} returnFocus={returnFocus}
-    description={t(`Save “${secret.name}” somewhere safe. This credential is only shown once.`, `Сохраните ключ «${secret.name}» в безопасном месте. Он показывается только сейчас.`)}>
+     description={connection
+       ? t('Copy and save the connection secret now. You won’t be able to view it again.', 'Скопируйте и сохраните секрет подключения сейчас. Посмотреть его повторно не получится.')
+       : t('Copy and save the secret key now. You won’t be able to view it again.', 'Скопируйте и сохраните секретный ключ сейчас. Посмотреть его повторно не получится.')}>
+    <p className="muted">{secret.name}{subject && <> · {subject}</>}</p>
     {connection && <>
       <p className="muted">{t('In your client, add a Streamable HTTP MCP server. Use this URL and set the Authorization header to Bearer followed by the connection secret. The first connection registers this agent.', 'Добавьте в клиенте MCP-сервер с потоковым HTTP. Укажите этот URL и заголовок Authorization: Bearer и секрет подключения. Агент зарегистрируется при первом подключении.')}</p>
       <label className="workspace-admin-field">{t('MCP server URL', 'URL сервера MCP')}
@@ -336,8 +397,8 @@ export function SecretDialog({ secret, onClose, returnFocus, connection = false 
     {copyFailed && <p className="error" role="alert">{t('Copy the selected key manually.', 'Скопируйте выделенный ключ вручную.')}</p>}
     <div className="workspace-admin-actions">
       <Button variant="ghost" onClick={() => setShown(value => !value)} aria-pressed={shown}>{shown ? t('Hide secret', 'Скрыть секрет') : t('Reveal secret', 'Показать секрет')}</Button>
-      <Button variant="outline" onClick={() => { void copy(); }}><Copy aria-hidden="true" />{copied ? t('Copied', 'Скопировано') : t('Copy key', 'Скопировать ключ')}</Button>
-      <Button onClick={onClose}>{t('Close', 'Закрыть')}</Button>
+       <Button variant="outline" onClick={onClose}>{t('Close', 'Закрыть')}</Button>
+       <Button onClick={() => { void copy(); }}><Copy aria-hidden="true" />{copied ? t('Copied', 'Скопировано') : t('Copy key', 'Скопировать ключ')}</Button>
     </div>
   </Modal>;
 }
@@ -353,7 +414,7 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
   const [ownerId, setOwnerId] = useState(identity.id);
   const [mode, setMode] = useState<ManagedAgent['grant_mode']>('selected');
   const [selected, setSelected] = useState<string[]>([]);
-  const [secret, setSecret] = useState<{ name: string; secret: string } | null>(null);
+  const [secret, setSecret] = useState<{ name: string; secret: string; owner: Person } | null>(null);
   const [busy, setBusy] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const refresh = () => {
@@ -403,7 +464,8 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
   }, [agents, onChanged, pendingEnrollment]);
 
   async function issueConnection() {
-    if (!name.trim() || busy) return;
+    const owner = ownerId === identity.id ? identity : people.find(person => person.id === ownerId);
+    if (!name.trim() || !owner || busy) return;
     setBusy(true);
     setError(null);
     const requestedLanguage = language();
@@ -413,7 +475,7 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
         ...(ownerId === identity.id ? {} : { owner_id: ownerId }),
       });
       setDialog(false);
-      setSecret({ name: name.trim(), secret });
+      setSecret({ name: name.trim(), secret, owner });
       refresh();
     } catch (cause) {
       setError({ cause, requestedLanguage });
@@ -445,6 +507,7 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
       {agents.length === 0 ? <p className="muted">{t('No agents yet', 'Агентов пока нет')}</p>
         : <ul className="workspace-admin-list">
           {agents.map(agent => <AgentAccess key={agent.id} agent={agent} projects={available(agent.owner.id)}
+            agentLabel={qualifiedAgent(agent, agents, people)} ownerLabel={qualifiedPerson(agent.owner, people)}
             connections={connections.filter(connection => connection.agent_id === agent.id)} onChanged={refresh}/>)}
         </ul>}
       {error && !dialog && <p className="error" role="alert">{errorMessage(error)}</p>}
@@ -467,7 +530,8 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
         </div>
       </form>
     </Modal>}
-    {secret && <SecretDialog connection secret={secret} onClose={() => setSecret(null)} returnFocus={() => trigger.current}/>}
+    {secret && <SecretDialog connection secret={secret} subject={qualifiedPerson(secret.owner, people)}
+      onClose={() => setSecret(null)} returnFocus={() => trigger.current}/>}
   </section>;
 }
 
@@ -492,9 +556,16 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
   const enrolledAgents = agents.filter(agent => agent.enrolled);
   const chosenAgent = enrolledAgents.find(agent => agent.id === ownerId);
   const chosenPerson = otherPeople.find(person => person.id === ownerId);
-  const owner: Principal = chosenAgent ? { role: 'agent', id: chosenAgent.id }
-    : { role: chosenPerson?.role ?? identity.role, id: chosenPerson?.id ?? identity.id };
+  const owner: Principal | null = chosenAgent ? { role: 'agent', id: chosenAgent.id }
+    : chosenPerson ? { role: chosenPerson.role, id: chosenPerson.id }
+      : ownerId ? null : { role: identity.role, id: identity.id };
   const adminKeyCount = keys?.filter(key => key.owner.role === 'admin' && key.revoked_at === null).length ?? 0;
+
+  function ownerName(principal: Principal) {
+    const agent = agents.find(item => item.id === principal.id);
+    const person = principal.id === identity.id ? identity : people.find(item => item.id === principal.id);
+    return agent ? qualifiedAgent(agent, agents, people) : person ? qualifiedPerson(person, people) : principal.id;
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -509,7 +580,7 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
   }, [loadAttempt]);
 
   async function create() {
-    if (!name.trim() || busy) return;
+    if (!name.trim() || !owner || busy) return;
     setBusy(true);
     setError(null);
     const requestedLanguage = language();
@@ -601,25 +672,27 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
     </div>}
     <form className="workspace-admin-form" onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="workspace-admin-inline-form">
-        <label className="workspace-admin-field">
-          {t('Key owner', 'Владелец ключа')}
-          <select className="ui-input" value={owner.id === identity.id ? '' : owner.id} disabled={busy || !keys}
-            onChange={event => setOwnerId(event.target.value)}>
-            <option value="">{t('My account', 'Моя учётная запись')}</option>
-            {otherPeople.length > 0 && <optgroup label={t('People', 'Люди')}>
-              {otherPeople.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+         <div className="workspace-admin-field">
+           <label htmlFor="settings-key-owner">{t('Key owner', 'Владелец ключа')}</label>
+           <select id="settings-key-owner" className="ui-input" value={ownerId} disabled={busy || !keys}
+             onChange={event => setOwnerId(event.target.value)} aria-describedby={ownerId && owner ? 'settings-key-owner-selected' : undefined}>
+             <option value="">{t('My account', 'Моя учётная запись')}</option>
+             {!owner && <option value={ownerId} disabled>{t('Account unavailable', 'Учётная запись недоступна')} · {ownerId}</option>}
+             {otherPeople.length > 0 && <optgroup label={t('People', 'Люди')}>
+               {otherPeople.map(person => <option key={person.id} value={person.id}>{qualifiedPerson(person, people)}</option>)}
+             </optgroup>}
+             {enrolledAgents.length > 0 && <optgroup label={t('AI agents', 'ИИ-агенты')}>
+               {enrolledAgents.map(agent => <option key={agent.id} value={agent.id}>{qualifiedAgent(agent, agents, people)}</option>)}
             </optgroup>}
-            {enrolledAgents.length > 0 && <optgroup label={t('AI agents', 'ИИ-агенты')}>
-              {enrolledAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name} · {agent.owner.name}</option>)}
-            </optgroup>}
-          </select>
-        </label>
+           </select>
+           {ownerId && owner && <small id="settings-key-owner-selected" className="muted">{ownerName(owner)}</small>}
+         </div>
         <label className="workspace-admin-field">
           {t('Key name', 'Название ключа')}
           <Input ref={keyName} value={name} required maxLength={200} disabled={busy || !keys}
             placeholder={t('For example, Workstation', 'Например, Рабочая станция')} onChange={event => setName(event.target.value)}/>
         </label>
-        <Button type="submit" disabled={busy || !keys || !name.trim()}><Plus aria-hidden="true" />{t('Create key', 'Создать ключ')}</Button>
+         <Button type="submit" disabled={busy || !keys || !owner || !name.trim()}><Plus aria-hidden="true" />{t('Create key', 'Создать ключ')}</Button>
       </div>
       {error && !revoke && switchTo === null && <p className="error" role="alert">{errorMessage(error)}</p>}
     </form>
@@ -635,13 +708,12 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
       <ul className="workspace-admin-list">
         {visibleKeys?.map(key => {
           const lastAdmin = authEnabled && key.owner.role === 'admin' && adminKeyCount === 1;
-          const agent = agents.find(item => item.id === key.owner.id);
-          const ownerName = agent ? `${agent.name} · ${agent.owner.name}`
-            : (key.owner.id === identity.id ? identity.name : people.find(person => person.id === key.owner.id)?.name) ?? key.owner.id;
+           const duplicateKey = keys.some(other => other.id !== key.id && other.owner.id === key.owner.id && other.name === key.name);
           return <li key={key.id} className="workspace-admin-key">
             <div>
               <strong>{key.name}</strong>
-              <p className="muted">{ownerName} · {t('Created', 'Создан')} <time dateTime={key.created_at}>{keyDate(key.created_at)}</time></p>
+               <p className="muted">{ownerName(key.owner)} · {t('Created', 'Создан')} <time dateTime={key.created_at}>{keyDate(key.created_at)}</time></p>
+               {duplicateKey && <p className="muted">{t('Key ID:', 'ID ключа:')} <code>{key.id}</code></p>}
               {key.revoked_at && <p className="muted">{t('Revoked', 'Отозван')} <time dateTime={key.revoked_at}>{keyDate(key.revoked_at)}</time></p>}
             </div>
             <div className="workspace-admin-actions">
@@ -663,12 +735,13 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
       </ul>
     </>}
     {!keys && !loadError && <p className="muted" role="status">{t('Loading keys…', 'Загрузка ключей…')}</p>}
-    {secret && <SecretDialog secret={secret} onClose={() => setSecret(null)} returnFocus={() => keyName.current}/>}
+     {secret && <SecretDialog secret={secret} subject={ownerName(secret.owner)} onClose={() => setSecret(null)} returnFocus={() => keyName.current}/>}
     {revoke && <Modal title={t('Revoke key?', 'Отозвать ключ?')}
       description={t(`The key “${revoke.name}” will stop working and any sessions using it will end.`,
         `Ключ «${revoke.name}» перестанет действовать. Связанные с ним сеансы будут завершены.`)}
-      onClose={() => { setRevoke(null); setError(null); }} busy={busy}
-      returnFocus={() => revokeTrigger.current?.isConnected ? revokeTrigger.current : keyName.current}>
+       onClose={() => { setRevoke(null); setError(null); }} busy={busy}
+       returnFocus={() => revokeTrigger.current?.isConnected ? revokeTrigger.current : keyName.current}>
+       <p className="muted">{t('Owner:', 'Владелец:')} {ownerName(revoke.owner)} · {t('Key ID:', 'ID ключа:')} <code>{revoke.id}</code></p>
       {error && <p className="error" role="alert">{errorMessage(error)}</p>}
       <div className="workspace-admin-actions">
         <Button variant="outline" onClick={() => { setRevoke(null); setError(null); }} disabled={busy}>{t('Cancel', 'Отмена')}</Button>

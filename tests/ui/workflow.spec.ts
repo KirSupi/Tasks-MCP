@@ -45,7 +45,7 @@ test('browser and MCP complete one task without losing files, comments or transi
   const create = page.getByRole('dialog', { name: 'Новая задача' });
   await create.getByRole('textbox', { name: 'Заголовок', exact: true }).fill(title);
   await create.getByRole('textbox', { name: 'Описание', exact: true }).fill(description);
-  await create.getByRole('button', { name: 'Исполнитель', exact: true }).click();
+  await create.getByRole('button', { name: 'Исполнитель: Не назначен', exact: true }).click();
   await page.getByRole('group', { name: 'ИИ-агенты' }).getByRole('button', { name: new RegExp(agentName) }).click();
   await create.getByRole('button', { name: 'Создать задачу' }).click();
   const card = page.getByRole('dialog', { name: title });

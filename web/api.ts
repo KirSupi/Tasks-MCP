@@ -105,10 +105,14 @@ export async function sessionLogin(key: string): Promise<void> {
 }
 
 export async function sessionLogout(): Promise<void> {
+  const actor = actorId;
+  if (!actor) return;
   try {
-    await request("session", { method: "DELETE" });
+    await request("session", { method: "DELETE", headers: { "X-Tracker-Actor": actor } });
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== "unauthenticated") throw error;
+    bindActor(null);
+    return;
   }
   bindActor(null);
   sessionChanged();

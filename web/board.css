@@ -329,3 +329,7 @@
 .board-card .board-assignment-trigger:hover {
   background: var(--unread-surface);
 }
+
+@media (pointer: coarse), (max-width: 540px) {
+  .board-card .board-assignment-trigger { min-height: 40px; }
+}

@@ -955,7 +955,7 @@ function TaskCardDialog({ project, identity, access, taskId, requestedTransition
               </div>
                <div><dt>{t('Assignee', 'Исполнитель')}</dt><dd className="task-card-property">
                  {canAssign ? <AssigneePicker value={data.task.assignee_id} participants={participants} identity={identity}
-                   disabled={blocked} label={t(`Assignee: ${assignee}`, `Исполнитель: ${assignee}`)} onChange={assignTask}/>
+                   disabled={blocked} label={t('Assignee', 'Исполнитель')} onChange={assignTask}/>
                    : <><AssigneeMark participant={participants.find(actor => actor.id === task?.assignee_id)}/>{assignee}</>}
                </dd></div>
               <div><dt>{t('Priority', 'Приоритет')}</dt><dd className="task-card-property"><Flag aria-hidden="true" />{priorities[data.task.priority]}</dd></div>
