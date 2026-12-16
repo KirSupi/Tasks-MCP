@@ -8,9 +8,9 @@ export const DialogClose = Primitive.Close;
 export const DialogTitle = Primitive.Title;
 export const DialogDescription = Primitive.Description;
 
-export function DialogContent({ className, ...props }: ComponentProps<typeof Primitive.Content>) {
+export function DialogContent({ className, overlayClassName, ...props }: ComponentProps<typeof Primitive.Content> & { overlayClassName?: string }) {
   return <Primitive.Portal>
-    <Primitive.Overlay className="ui-dialog-overlay" />
+    <Primitive.Overlay className={cn('ui-dialog-overlay', overlayClassName)} />
     <Primitive.Content className={cn('ui-dialog-content', className)} {...props} />
   </Primitive.Portal>;
 }

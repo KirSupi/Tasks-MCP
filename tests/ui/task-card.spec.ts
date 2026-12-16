@@ -2,6 +2,87 @@ import { expect } from '@playwright/test';
 import { test } from './russian.js';
 import { asAgent, createAgent, createProject, createTask, openBoard, openCard, operation, type Task, type Terms } from './tracker.js';
 
+test('closing dirty fields asks before discarding and returns focus on cancel', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Черновик задачи');
+  const task = await createTask(request, baseURL!, project, 'Черновик описания');
+  await openBoard(page, project);
+  const card = await openCard(page, task.title);
+  await card.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  const description = card.getByRole('textbox', { name: 'Описание', exact: true });
+  await description.fill('Изменение, которое нужно сохранить');
+  await page.keyboard.press('Escape');
+  const confirm = page.getByRole('dialog', { name: 'Отказаться от изменений?' });
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirm).toBeHidden();
+  await expect(description).toBeFocused();
+  await expect(description).toHaveValue('Изменение, которое нужно сохранить');
+  await page.mouse.click(12, 120);
+  await confirm.getByRole('button', { name: 'Продолжить редактирование' }).click();
+  await expect(description).toHaveValue('Изменение, которое нужно сохранить');
+  await card.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await confirm.getByRole('button', { name: 'Отказаться от изменений', exact: true }).click();
+  await expect(card).toBeHidden();
+  await expect(page.getByRole('button', { name: task.title, exact: true })).toBeFocused();
+});
+
+test('a clean edit closes directly and a nested menu consumes Escape first', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Закрытие карточки');
+  const task = await createTask(request, baseURL!, project, 'Чистая карточка');
+  await openBoard(page, project);
+  const card = await openCard(page, task.title);
+  const actions = card.getByRole('button', { name: 'Действия с задачей' });
+  await actions.click();
+  await expect(page.getByRole('menuitem', { name: 'В архив' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await expect(actions).toBeFocused();
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(card).toBeHidden();
+  await expect(page.getByRole('dialog', { name: 'Отказаться от изменений?' })).toBeHidden();
+});
+
+test('a mobile discussion draft survives tab changes and cancelled navigation', async ({ page, request, baseURL }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  const project = await createProject(request, baseURL!, 'Мобильная карточка');
+  const longDescription = `${'Сверить остатки на складах.\n'.repeat(10)}Последняя строка описания.`;
+  const task = await createTask(request, baseURL!, project, 'Длинное название задачи для проверки мобильного редактора', {
+    description: longDescription,
+  });
+  await openBoard(page, project);
+  await page.evaluate(() => { location.hash = 'board'; });
+  const card = await openCard(page, task.title);
+  await expect(card).toHaveCSS('width', '375px');
+  await expect(card.getByText('Esc — закрыть', { exact: true })).toBeHidden();
+  const discussion = card.getByRole('tab', { name: 'Обсуждение и файлы' });
+  await discussion.click();
+  const comment = card.getByRole('textbox', { name: 'Комментарий', exact: true });
+  await comment.fill('Неотправленный комментарий');
+  const history = card.getByRole('tab', { name: 'Контекст и история' });
+  await history.click();
+  const bounds = (await history.boundingBox())!;
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(375);
+  await discussion.click();
+  await expect(comment).toHaveValue('Неотправленный комментарий');
+  await page.evaluate(() => { location.hash = 'inbox'; });
+  const confirm = page.getByRole('dialog', { name: 'Отказаться от изменений?' });
+  await confirm.getByRole('button', { name: 'Продолжить редактирование' }).click();
+  await expect(page).toHaveURL(/#board$/);
+  await expect(comment).toHaveValue('Неотправленный комментарий');
+  await card.getByRole('button', { name: 'Отправить комментарий' }).click();
+  await expect(comment).toHaveValue('');
+  await expect(card.getByText('Неотправленный комментарий', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card).toBeHidden();
+  await openCard(page, task.title);
+  await card.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  const description = card.getByRole('textbox', { name: 'Описание', exact: true });
+  await expect(description).toHaveValue(longDescription);
+  expect(await description.evaluate(field => field.scrollHeight - field.clientHeight)).toBeLessThanOrEqual(1);
+});
+
 test('a rejected stale save keeps the draft visible and the server edit intact', async ({ page, context, request, baseURL }) => {
   const url = baseURL!;
   const project = await createProject(request, url, 'Конфликт');

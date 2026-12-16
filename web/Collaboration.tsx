@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Bell, File, Paperclip, RefreshCw, Send } from "lucide-react";
 import { api, fromLocal, toLocal, uuid } from "./api.js";
 import type { Agent, Project } from "./api.js";
 import { useChangeTarget } from "./ChangeTarget.js";
+import { Button } from "./components/ui/button.js";
+import { Input } from "./components/ui/input.js";
 import { locale, t } from "./i18n.js";
 import "./panels.css";
 
@@ -16,8 +19,22 @@ type Reminder = {
   state: "scheduled" | "issued" | "cancelled";
 };
 type Page<T> = { items: T[]; next_cursor: string | null };
-type Props = { project: Project; agents: Agent[]; task: Task; files: FileInfo[]; onRefresh: () => void };
+type DraftReporter = (section: string, dirty: boolean) => void;
+type Props = {
+  project: Project;
+  agents: Agent[];
+  task: Task & { created_by: Principal; created_at: string };
+  files: FileInfo[];
+  onRefresh: () => void;
+  showDetails: boolean;
+  detailsVisited: boolean;
+  onDraftChange: DraftReporter;
+};
 type PendingFile = { key: string; requestId: string; file: File; uploaded?: FileInfo };
+
+export function usePanelDraft(report: DraftReporter, section: string, dirty: boolean) {
+  useEffect(() => { report(section, dirty); }, [report, section, dirty]);
+}
 
 export class PanelInputError extends Error {
   constructor(en: string, readonly ru: string) {
@@ -149,10 +166,10 @@ export function PageControls({ page, empty }: {
     {page.busy && <p className="muted" role="status">{t("Loading…", "Загрузка…")}</p>}
     {page.error && <div className="row task-panels-actions">
       <span className="error" role="alert">{page.error}</span>
-      <button type="button" className="btn" onClick={page.refresh}>{t("Retry loading", "Повторить загрузку")}</button>
+      <Button variant="outline" onClick={page.refresh}>{t("Retry loading", "Повторить загрузку")}</Button>
     </div>}
-    {!page.busy && !page.error && !page.items.length && <p className="task-panels-empty">{empty}</p>}
-    {page.cursor && <button type="button" className="btn" disabled={page.busy} onClick={page.more}>{t("Show more", "Показать ещё")}</button>}
+    {!page.busy && !page.error && !page.items.length && empty && <p className="task-panels-empty">{empty}</p>}
+    {page.cursor && <Button variant="outline" disabled={page.busy} onClick={page.more}>{t("Show more", "Показать ещё")}</Button>}
   </>;
 }
 
@@ -262,7 +279,7 @@ function FilePicker({ label, pending, busy }: { label: string; pending: ReturnTy
   return <>
     <label className="task-panels-field">
       <span>{label}</span>
-      <input className="field" type="file" multiple disabled={busy} onChange={event => {
+      <Input type="file" multiple disabled={busy} onChange={event => {
         pending.add(event.currentTarget.files);
         event.currentTarget.value = "";
       }} />
@@ -270,7 +287,7 @@ function FilePicker({ label, pending, busy }: { label: string; pending: ReturnTy
     {!!pending.drafts.length && <ul className="task-panels-list">
       {pending.drafts.map(({ key, file }) => <li key={key} className="task-panels-file">
         <span><strong>{file.name}</strong> <span className="muted">{bytes(file.size)}</span></span>
-        <button type="button" className="btn" disabled={busy} aria-label={t(`Remove ${file.name}`, `Убрать ${file.name}`)} onClick={() => pending.remove(key)}>{t("Remove", "Убрать")}</button>
+        <Button variant="outline" disabled={busy} aria-label={t(`Remove ${file.name}`, `Убрать ${file.name}`)} onClick={() => pending.remove(key)}>{t("Remove", "Убрать")}</Button>
       </li>)}
     </ul>}
   </>;
@@ -301,35 +318,50 @@ function FileRow({ file, projectId, label }: { file: FileInfo; projectId: string
   const download = usePanelAction();
   return <li className="task-panels-file">
     <div>
-      <strong>{file.name}</strong>
+      <strong className="task-panels-section-title"><File aria-hidden="true" />{file.name}</strong>
       <div className="task-panels-meta">{bytes(file.size_bytes)} · {file.mime_type} · {label(file.author)} · <PanelTime date={file.created_at} /></div>
       {download.error && <p className="error" role="alert">{download.error}</p>}
     </div>
-    <button type="button" className="btn" disabled={download.busy} aria-label={t(`Download ${file.name}`, `Скачать ${file.name}`)}
-      onClick={() => void download.run(() => downloadFile(projectId, file))}>{download.busy ? t("Downloading…", "Скачивание…") : t("Download", "Скачать")}</button>
+    <Button variant="outline" disabled={download.busy} aria-label={t(`Download ${file.name}`, `Скачать ${file.name}`)}
+      onClick={() => void download.run(() => downloadFile(projectId, file))}>{download.busy ? t("Downloading…", "Скачивание…") : t("Download", "Скачать")}</Button>
   </li>;
 }
 
-export default function Collaboration(props: Props) {
-  return <CollaborationContent key={`${props.project.id}/${props.task.id}`} {...props} />;
-}
-
-function CollaborationContent({ project, agents, task, files, onRefresh }: Props) {
+export default function Collaboration({ project, agents, task, files, onRefresh, showDetails, detailsVisited, onDraftChange }: Props) {
   const scope = { project_id: project.id, task_id: task.id };
   const readOnly = project.archived || task.archived;
   const identity = usePanelIdentity();
   const label = (actor: Principal) => authorLabel(actor, agents, identity.identity);
   return <div className="task-panels">
-    {readOnly && <p className="task-panels-note">{t("Archived · read-only", "Архив · только просмотр")}</p>}
-    <Discussion scope={scope} label={label} readOnly={readOnly} onRefresh={onRefresh} />
-    <TaskFiles scope={scope} files={files} label={label} readOnly={readOnly} onRefresh={onRefresh} />
-    <Reminders scope={scope} agents={agents} task={task} identity={identity} label={label} readOnly={readOnly} onRefresh={onRefresh} />
+    <Discussion scope={scope} label={label} readOnly={readOnly} onRefresh={onRefresh} onDraftChange={onDraftChange}
+      compact={!showDetails} task={task} />
+    {detailsVisited && <div className="task-panels task-panels-related" hidden={!showDetails}>
+      <TaskFiles scope={scope} files={files} label={label} readOnly={readOnly} onRefresh={onRefresh} onDraftChange={onDraftChange} />
+      <Reminders scope={scope} agents={agents} task={task} identity={identity} label={label} readOnly={readOnly}
+        onRefresh={onRefresh} onDraftChange={onDraftChange} />
+    </div>}
   </div>;
 }
 
-type SectionProps = { scope: Scope; label: (actor: Principal) => string; readOnly: boolean; onRefresh: () => void };
+type SectionProps = {
+  scope: Scope;
+  label: (actor: Principal) => string;
+  readOnly: boolean;
+  onRefresh: () => void;
+  onDraftChange: DraftReporter;
+};
 
-function Discussion({ scope, label, readOnly, onRefresh }: SectionProps) {
+function ActivityEntry({ name, date, children, files }: { name: string; date: string; children?: ReactNode; files?: ReactNode }) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase();
+  return <>
+    <span className="task-panels-avatar" aria-hidden="true">{initials}</span>
+    <div><strong>{name}</strong>{children}<PanelTime date={date} />{files}</div>
+  </>;
+}
+
+function Discussion({ scope, label, readOnly, onRefresh, onDraftChange, compact, task }: SectionProps & {
+  compact: boolean; task: Props["task"];
+}) {
   const target = useChangeTarget();
   const targetId = target?.kind === "admin_comment" || target?.kind === "agent_comment" ? target.source_id : undefined;
   const page = usePanelList<Comment>("comments_list", scope, { targetId });
@@ -339,6 +371,11 @@ function Discussion({ scope, label, readOnly, onRefresh }: SectionProps) {
   const pending = usePendingFiles();
   const [body, setBody] = useState("");
   const [published, setPublished] = useState(false);
+  const [showAttachments, setShowAttachments] = useState(false);
+  const attachmentsId = useId();
+  const heading = compact ? t("Activity", "Активность") : t("Discussion", "Обсуждение");
+  const activityName = (actor: Principal) => label(actor).replace(/ · (?:admin|agent|админ|агент)$/, "");
+  usePanelDraft(onDraftChange, "discussion", Boolean(body || pending.drafts.length));
 
   async function post() {
     setPublished(false);
@@ -360,43 +397,61 @@ function Discussion({ scope, label, readOnly, onRefresh }: SectionProps) {
     request.clear();
     setBody("");
     pending.clear();
+    setShowAttachments(false);
     setPublished(true);
     if (page.cursor === undefined) void page.refresh();
     onRefresh();
   }
 
-  return <section className="task-panels-section" aria-label={t("Discussion", "Обсуждение")}>
+  return <section className="task-panels-section task-panels-discussion" aria-label={heading}>
     <div className="task-panels-heading">
-      <h3>{t("Discussion", "Обсуждение")}</h3>
-      <button type="button" className="btn" disabled={page.busy || action.busy} onClick={page.refresh}>{t("Refresh comments", "Обновить комментарии")}</button>
+      <h3>{heading}</h3>
+      {!compact && <Button variant="outline" disabled={page.busy || action.busy} onClick={page.refresh}>
+        <RefreshCw aria-hidden="true" />{t("Refresh comments", "Обновить комментарии")}
+      </Button>}
     </div>
-    <ul className="task-panels-list task-panels-timeline">{page.items.map(comment => <li key={comment.id} className="task-panels-entry" {...targetEntry(comment.id)}>
-      <div className="task-panels-entry-head"><strong>{label(comment.author)}</strong><PanelTime date={comment.created_at} /></div>
-      {comment.body && <p className="task-panels-text">{comment.body}</p>}
-      {!!comment.files.length && <ul className="task-panels-list">
-        {comment.files.map(file => <FileRow key={file.id} file={file} projectId={scope.project_id} label={label} />)}
-      </ul>}
-    </li>)}</ul>
-    <PageControls page={page} empty={t("No comments yet.", "Комментариев пока нет.")} />
+    <ul className="task-panels-list task-panels-timeline">
+      {page.items.map(comment => <li key={comment.id} className="task-panels-entry task-panels-activity" {...targetEntry(comment.id)}>
+        <ActivityEntry name={compact ? activityName(comment.author) : label(comment.author)} date={comment.created_at}
+          files={!!comment.files.length && <ul className="task-panels-list">
+            {comment.files.map(file => <FileRow key={file.id} file={file} projectId={scope.project_id} label={label} />)}
+          </ul>}>
+          {comment.body && <>{" "}<p className="task-panels-text">{comment.body}</p></>}
+        </ActivityEntry>
+      </li>)}
+      {compact && !page.busy && !page.error && !page.items.length && <li className="task-panels-entry task-panels-activity">
+        <ActivityEntry name={activityName(task.created_by)} date={task.created_at}>{" "}{t("created this task", "создал(а) задачу")}</ActivityEntry>
+      </li>}
+    </ul>
+    <PageControls page={page} empty={compact ? "" : t("No comments yet.", "Комментариев пока нет.")} />
     {published && <p className="muted" role="status">{t("Comment posted.", "Комментарий опубликован.")}</p>}
-    {!readOnly && <form className="task-panels-form" onSubmit={event => { event.preventDefault(); void action.run(post); }}>
+    {!readOnly && <form className="task-panels-form task-panels-composer" onSubmit={event => { event.preventDefault(); void action.run(post); }}>
       <label className="task-panels-field">
-        <span>{t("Comment", "Комментарий")}</span>
-        <textarea className="field" rows={3} placeholder={t("Write a comment or attach a file", "Напишите замечание или приложите файл")} value={body}
+        <span className={compact ? "task-card-visually-hidden" : undefined}>{t("Comment", "Комментарий")}</span>
+        <textarea className="ui-input task-card-grow" rows={2} placeholder={t("Write a comment…", "Напишите комментарий…")} value={body}
           disabled={action.busy} onChange={event => { setBody(event.target.value); setPublished(false); }} />
       </label>
-      <FilePicker label={t("Comment attachments", "Файлы к комментарию")} pending={pending} busy={action.busy} />
+      <div id={attachmentsId} hidden={compact && !showAttachments && !pending.drafts.length}>
+        <FilePicker label={t("Comment attachments", "Файлы к комментарию")} pending={pending} busy={action.busy} />
+      </div>
       {action.error && <p className="error" role="alert">{action.error}</p>}
-      <button type="submit" className="btn primary" disabled={action.busy || (!body.trim() && !pending.drafts.length)}>
-        {action.busy ? t("Posting…", "Публикация…") : t("Post comment", "Отправить комментарий")}
-      </button>
+      <div className="task-panels-composer-actions">
+        {compact && <Button variant="ghost" size="icon" disabled={action.busy}
+          aria-label={t("Comment attachments", "Файлы к комментарию")} title={t("Comment attachments", "Файлы к комментарию")}
+          aria-expanded={showAttachments || !!pending.drafts.length} aria-controls={attachmentsId}
+          onClick={() => setShowAttachments(open => !open)}><Paperclip aria-hidden="true" /></Button>}
+        <Button type="submit" variant={compact ? "outline" : "default"} disabled={action.busy || (!body.trim() && !pending.drafts.length)}>
+          <Send aria-hidden="true" />{action.busy ? t("Posting…", "Публикация…") : t("Post comment", "Отправить комментарий")}
+        </Button>
+      </div>
     </form>}
   </section>;
 }
 
-function TaskFiles({ scope, files, label, readOnly, onRefresh }: SectionProps & { files: FileInfo[] }) {
+function TaskFiles({ scope, files, label, readOnly, onRefresh, onDraftChange }: SectionProps & { files: FileInfo[] }) {
   const pending = usePendingFiles();
   const action = usePanelAction();
+  usePanelDraft(onDraftChange, "files", Boolean(pending.drafts.length));
 
   async function attach() {
     let attached = false;
@@ -421,21 +476,21 @@ function TaskFiles({ scope, files, label, readOnly, onRefresh }: SectionProps & 
   }
 
   return <section className="task-panels-section" aria-label={t("Task files", "Файлы задачи")}>
-    <h3>{t("Task files", "Файлы задачи")}</h3>
+    <h3 className="task-panels-section-title"><Paperclip aria-hidden="true" />{t("Task files", "Файлы задачи")}</h3>
     {files.length ? <ul className="task-panels-list">
       {files.map(file => <FileRow key={file.id} file={file} projectId={scope.project_id} label={label} />)}
     </ul> : <p className="task-panels-empty">{t("No files attached to this task yet.", "К карточке ещё не прикрепили файлы.")}</p>}
     {!readOnly && <form className="task-panels-form" onSubmit={event => { event.preventDefault(); void action.run(attach); }}>
       <FilePicker label={t("Add files to the task", "Добавить файлы к задаче")} pending={pending} busy={action.busy} />
       {action.error && <p className="error" role="alert">{action.error}</p>}
-      <button type="submit" className="btn" disabled={action.busy || !pending.drafts.length}>
+      <Button type="submit" variant="outline" disabled={action.busy || !pending.drafts.length}>
         {action.busy ? t("Uploading…", "Загрузка…") : t("Attach to task", "Прикрепить к задаче")}
-      </button>
+      </Button>
     </form>}
   </section>;
 }
 
-function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }: SectionProps & {
+function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, onDraftChange }: SectionProps & {
   agents: Agent[]; task: Task; identity: ReturnType<typeof usePanelIdentity>;
 }) {
   const target = useChangeTarget();
@@ -447,6 +502,10 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }
   const [form, setForm] = useState<{ existing?: Reminder; recipient: string; text: string; date?: string }>();
   const originalDate = toLocal(form?.existing?.due_at ?? null);
   const date = form?.date ?? originalDate;
+  usePanelDraft(onDraftChange, "reminders", !!form && (
+    form.text !== (form.existing?.text ?? "") || date !== originalDate
+    || form.recipient !== (form.existing?.recipient.id ?? identity.identity?.id)
+  ));
   const actor = identity.identity;
   const admin = actor?.role === "admin";
   const canSet = !readOnly && task.status !== "done" && !!actor && (admin || task.assignee_id === actor.id);
@@ -486,16 +545,16 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }
 
   return <section className="task-panels-section" aria-label={t("Reminders", "Напоминания")}>
     <div className="task-panels-heading">
-      <div><h3>{t("Reminders", "Напоминания")}</h3><p className="muted">{t("Reminders appear in the inbox at the scheduled time.", "События во входящих в назначенное время.")}</p></div>
+      <div><h3 className="task-panels-section-title"><Bell aria-hidden="true" />{t("Reminders", "Напоминания")}</h3><p className="muted">{t("Reminders appear in the inbox at the scheduled time.", "События во входящих в назначенное время.")}</p></div>
       <div className="row task-panels-actions">
-        <button type="button" className="btn" disabled={page.busy || action.busy} onClick={page.refresh}>{t("Refresh reminders", "Обновить напоминания")}</button>
-        {canSet && !form && <button type="button" className="btn" disabled={action.busy}
-          onClick={() => setForm({ recipient: actor.id, text: "" })}>{t("Create reminder", "Создать напоминание")}</button>}
+        <Button variant="outline" disabled={page.busy || action.busy} onClick={page.refresh}>{t("Refresh reminders", "Обновить напоминания")}</Button>
+        {canSet && !form && <Button variant="outline" disabled={action.busy}
+          onClick={() => setForm({ recipient: actor.id, text: "" })}>{t("Create reminder", "Создать напоминание")}</Button>}
       </div>
     </div>
     {!readOnly && identity.error && <div className="row task-panels-actions">
       <span className="error" role="alert">{identity.error}</span>
-      <button type="button" className="btn" onClick={identity.retry}>{t("Retry access check", "Повторить проверку доступа")}</button>
+      <Button variant="outline" onClick={identity.retry}>{t("Retry access check", "Повторить проверку доступа")}</Button>
     </div>}
     <ul className="task-panels-list">{page.items.map(reminder => <li key={reminder.id} className="task-panels-entry" {...targetEntry(reminder.id)}>
       <div className="task-panels-entry-head">
@@ -505,12 +564,12 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }
       <p className="task-panels-text">{reminder.text}</p>
       <p className="task-panels-meta">{t("Recipient:", "Получатель:")} {label(reminder.recipient)} · {t("Author:", "Автор:")} {label(reminder.author)}</p>
       {canCancel(reminder) && <div className="row task-panels-actions">
-        {canSet && <button type="button" className="btn" disabled={action.busy || !!form}
-          onClick={() => setForm({ existing: reminder, recipient: reminder.recipient.id, text: reminder.text })}>{t("Edit", "Изменить")}</button>}
-        <button type="button" className="btn" disabled={action.busy || form?.existing?.id === reminder.id} onClick={() => void action.run(async () => {
+        {canSet && <Button variant="outline" disabled={action.busy || !!form}
+          onClick={() => setForm({ existing: reminder, recipient: reminder.recipient.id, text: reminder.text })}>{t("Edit", "Изменить")}</Button>}
+        <Button variant="outline" disabled={action.busy || form?.existing?.id === reminder.id} onClick={() => void action.run(async () => {
           await api("reminder_cancel", { ...scope, reminder_id: reminder.id });
           changed();
-        })}>{t("Cancel reminder", "Отменить напоминание")}</button>
+        })}>{t("Cancel reminder", "Отменить напоминание")}</Button>
       </div>}
     </li>)}</ul>
     <PageControls page={page} empty={t("No reminders yet.", "Напоминаний пока нет.")} />
@@ -520,7 +579,7 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }
       <div className="task-panels-fields">
         <label className="task-panels-field">
           <span>{t("Recipient", "Получатель")}</span>
-          {form.existing ? <span>{label(form.existing.recipient)}</span> : <select className="field" value={form.recipient}
+          {form.existing ? <span>{label(form.existing.recipient)}</span> : <select className="ui-input" value={form.recipient}
             disabled={action.busy} onChange={event => setForm({ ...form, recipient: event.target.value })}>
             {recipients.map(recipient => <option key={recipient.id} value={recipient.id}>
               {recipient.id === actor.id ? t("Myself", "Себе") : label(recipient)}
@@ -529,20 +588,20 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh }
         </label>
         <label className="task-panels-field">
           <span>{t("Date and time", "Дата и время")}</span>
-          <input className="field" type="datetime-local" required value={date} disabled={action.busy}
+          <Input type="datetime-local" required value={date} disabled={action.busy}
             onChange={event => setForm({ ...form, date: event.target.value })} />
         </label>
       </div>
       <label className="task-panels-field">
         <span>{t("Reminder text", "Текст напоминания")}</span>
-        <textarea className="field" rows={2} required value={form.text} disabled={action.busy}
+        <textarea className="ui-input task-card-grow" rows={2} required value={form.text} disabled={action.busy}
           onChange={event => setForm({ ...form, text: event.target.value })} />
       </label>
       <div className="row task-panels-actions">
-        <button type="submit" className="btn primary" disabled={action.busy || !form.text.trim() || !date}>
+        <Button type="submit" disabled={action.busy || !form.text.trim() || !date}>
           {action.busy ? t("Saving…", "Сохранение…") : t("Save reminder", "Сохранить напоминание")}
-        </button>
-        <button type="button" className="btn" disabled={action.busy} onClick={() => setForm(undefined)}>{t("Close form", "Закрыть форму")}</button>
+        </Button>
+        <Button variant="outline" disabled={action.busy} onClick={() => setForm(undefined)}>{t("Close form", "Закрыть форму")}</Button>
       </div>
     </form>}
   </section>;

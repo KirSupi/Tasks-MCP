@@ -12,7 +12,7 @@ import { ProjectMark } from "./components/ui/project-mark.js";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./components/ui/sheet.js";
 import Inbox from "./Inbox.js";
 import Settings from "./Settings.js";
-import TaskCard from "./TaskCard.js";
+import TaskCard, { type TaskNavigationGuard } from "./TaskCard.js";
 import { api, ApiError, authStatus, onSessionExpired, sessionLogin, sessionLogout, setTimezone, uuid } from "./api.js";
 import type { Agent, Project } from "./api.js";
 import { t, useLanguage } from "./i18n.js";
@@ -465,6 +465,12 @@ export default function App() {
   const loadVersion = useRef(0);
   const editorOpen = useRef(false);
   const projectDialogGeneration = useRef(0);
+  const taskNavigation = useRef<TaskNavigationGuard | null>(null);
+  const acceptedHash = useRef(window.location.hash);
+  const leaveTask = useCallback<TaskNavigationGuard>((proceed, cancel) => {
+    if (taskNavigation.current) taskNavigation.current(proceed, cancel);
+    else proceed();
+  }, []);
 
   useEffect(() => {
     const query = matchMedia("(max-width: 780px)");
@@ -484,13 +490,18 @@ export default function App() {
   }, [language]);
 
   const editProject = useCallback((next: ProjectEditor | null) => {
-    editorOpen.current = next !== null;
-    if (next) {
+    if (!next) {
+      editorOpen.current = false;
+      setEditor(null);
+      return;
+    }
+    leaveTask(() => {
+      editorOpen.current = true;
       projectDialogGeneration.current += 1;
       setTask(null);
-    }
-    setEditor(next);
-  }, []);
+      setEditor(next);
+    });
+  }, [leaveTask]);
 
   const reload = useCallback(async (background = false) => {
     const version = ++loadVersion.current;
@@ -544,25 +555,46 @@ export default function App() {
   useEffect(() => {
     void reload();
     const unsubscribe = onSessionExpired(() => { void reload(true); });
-    const navigate = () => { setPage(readPage()); setTask(null); setNavOpen(false); };
+    const navigate = () => {
+      const nextHash = window.location.hash;
+      if (nextHash === acceptedHash.current) return;
+      leaveTask(() => {
+        if (window.location.hash !== nextHash) return;
+        acceptedHash.current = nextHash;
+        setPage(readPage());
+        setTask(null);
+        setNavOpen(false);
+      }, () => {
+        if (window.location.hash === nextHash) {
+          window.history.replaceState(window.history.state, "", acceptedHash.current || window.location.pathname + window.location.search);
+        }
+      });
+    };
     window.addEventListener("hashchange", navigate);
     return () => {
       loadVersion.current++;
       unsubscribe();
       window.removeEventListener("hashchange", navigate);
     };
-  }, [reload]);
+  }, [reload, leaveTask]);
 
-  function navigate(next: Page) {
-    setNavOpen(false);
-    setPage(next);
-    setTask(null);
-    window.location.hash = next;
+  function navigate(next: Page, nextProject?: string) {
+    leaveTask(() => {
+      setNavOpen(false);
+      setPage(next);
+      setTask(null);
+      if (nextProject) setProjectId(nextProject);
+      acceptedHash.current = `#${next}`;
+      window.location.hash = next;
+    });
   }
 
   function selectProject(id: string) {
-    setTask(null);
-    setProjectId(id);
+    leaveTask(() => {
+      setTask(null);
+      setProjectId(id);
+      setNavOpen(false);
+    });
   }
 
   function savedProject(project: Project, created: boolean) {
@@ -573,10 +605,7 @@ export default function App() {
       return { ...previous, projects };
     });
     setRefresh(value => value + 1);
-    if (created) {
-      selectProject(project.id);
-      navigate("board");
-    }
+    if (created) navigate("board", project.id);
     editProject(null);
   }
 
@@ -607,13 +636,15 @@ export default function App() {
   const projectScreen = page === "board" || page === "inbox";
   const firstRun = projectScreen && !project;
   const openTask = (id: string | null, target?: ChangeTarget, requestedTransition?: "review") => {
-    if (project && !editorOpen.current) setTask({ id, projectId: project.id, target, requestedTransition });
+    if (project && !editorOpen.current) leaveTask(() => {
+      setTask({ id, projectId: project.id, target, requestedTransition });
+    });
   };
   let content: ReactNode;
   if (page === "settings") content = <Settings key={settingsRefresh} projects={projects} agents={agents} onChanged={() => { void reload(true); }} />;
   else if (page === "help") content = <HelpPage authEnabled={identity.auth_enabled} />;
   else if (page === "projects") content = <ProjectsPage projects={projects} selectedId={projectId}
-    onOpen={id => { selectProject(id); navigate("board"); }} onEdit={editProject} />;
+    onOpen={id => navigate("board", id)} onEdit={editProject} />;
   else if (!project) content = <FirstProject onCreated={created => savedProject(created, true)} />;
   else if (page === "inbox") content = <Inbox key={project.id} project={project} agents={agents} onOpen={openTask} />;
   else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents} refresh={refresh}
@@ -643,7 +674,7 @@ export default function App() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="shell-workspace-menu">
-        <DropdownMenuRadioGroup value={projectId ?? ""} onValueChange={id => { selectProject(id); setNavOpen(false); }}>
+        <DropdownMenuRadioGroup value={projectId ?? ""} onValueChange={selectProject}>
           {activeProjects.map(item => <DropdownMenuRadioItem key={item.id} value={item.id}>
             <ProjectMark alternate={alternateMark(item)} /><span className="shell-menu-name">{item.name}</span>
           </DropdownMenuRadioItem>)}
@@ -674,7 +705,7 @@ export default function App() {
       </div>
       <div className="shell-project-links">
         {activeProjects.map(item => <button key={item.id} type="button" className="shell-nav-item" title={item.name}
-          aria-pressed={item.id === projectId} onClick={() => { selectProject(item.id); navigate("board"); }}>
+          aria-pressed={item.id === projectId} onClick={() => navigate("board", item.id)}>
           <ProjectMark alternate={alternateMark(item)} /><span>{item.name}</span>
         </button>)}
       </div>
@@ -700,10 +731,10 @@ export default function App() {
           <DropdownMenuItem disabled={updating || loggingOut} onSelect={async () => {
             if (await reload(true) && page === "settings") setSettingsRefresh(value => value + 1);
           }}><RefreshCw aria-hidden="true" /> {t("Refresh workspace", "Обновить пространство")}</DropdownMenuItem>
-          {identity.auth_enabled && <DropdownMenuItem disabled={loggingOut} onSelect={() => {
-            setNavOpen(false);
-            void logout();
-          }}><LogOut aria-hidden="true" /> {t("Sign out", "Выйти")}</DropdownMenuItem>}
+           {identity.auth_enabled && <DropdownMenuItem disabled={loggingOut} onSelect={() => leaveTask(() => {
+             setNavOpen(false);
+             void logout();
+           })}><LogOut aria-hidden="true" /> {t("Sign out", "Выйти")}</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -755,7 +786,7 @@ export default function App() {
       onSaved={saved => savedProject(saved, editor.action === "create")} />}
     {!editor && task && project && task.projectId === project.id && <ChangeTargetContext.Provider value={task.target ?? null}>
       <TaskCard key={JSON.stringify([task.id, task.target, task.requestedTransition])} project={project} agents={agents}
-        taskId={task.id} requestedTransition={task.requestedTransition}
+        taskId={task.id} requestedTransition={task.requestedTransition} navigationGuard={taskNavigation}
         onClose={() => setTask(null)} onChanged={() => setRefresh(value => value + 1)} />
     </ChangeTargetContext.Provider>}
   </div></Sheet>;
