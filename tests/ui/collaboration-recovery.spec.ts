@@ -120,3 +120,48 @@ for (const lifecycle of ['completion', 'archive'] as const) {
     await expect(card).toBeHidden();
   });
 }
+
+test('a failed lifecycle refresh cannot paginate from stale scheduled reminders', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const { card, scope } = await openDiscussion(page, request, url);
+  const { id, role } = await operation<{ id: string; role: string }>(request, url, 'identity_get');
+  const due_at = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  for (let index = 1; index <= 51; index++) {
+    await operation(request, url, 'reminder_set', {
+      ...scope, recipient: { id, role }, text: `Напоминание ${index}`, due_at, request_id: randomUUID(),
+    });
+  }
+
+  const reminders = card.getByRole('region', { name: 'Напоминания' });
+  const more = reminders.getByRole('button', { name: 'Показать ещё' });
+  const retry = reminders.getByRole('button', { name: 'Повторить загрузку' });
+  const edits = reminders.getByRole('button', { name: 'Изменить', exact: true });
+  await reminders.getByRole('button', { name: 'Обновить напоминания' }).click();
+  await expect(more).toBeEnabled();
+  await expect(edits.first()).toBeEnabled();
+
+  await page.route('**/api/v1/operations/reminders_list', route => route.abort(), { times: 2 });
+  const actions = card.getByRole('button', { name: 'Действия с задачей' });
+  await actions.click();
+  await page.getByRole('menuitem', { name: 'В архив' }).click();
+  await expect(card.getByText('Задача в архиве.', { exact: true })).toBeVisible();
+  await expect(retry).toBeVisible();
+
+  await actions.click();
+  await page.getByRole('menuitem', { name: 'Восстановить' }).click();
+  await expect(card.getByText('Задача восстановлена.', { exact: true })).toBeVisible();
+  await expect(retry).toBeVisible();
+
+  // Before the fix, this cursor still belongs to the original scheduled page.
+  if (await more.isVisible() && await more.isEnabled()) {
+    await more.click();
+    await expect(reminders.getByText('Отменено', { exact: true })).toBeVisible();
+  }
+  await expect(edits).toHaveCount(0);
+  await expect(more).toBeHidden();
+  await retry.click();
+  await expect(reminders.getByText('Отменено', { exact: true })).toHaveCount(50);
+  await more.click();
+  await expect(reminders.getByText('Отменено', { exact: true })).toHaveCount(51);
+  await expect(edits).toHaveCount(0);
+});

@@ -76,8 +76,8 @@ export function usePanelIdentity() {
 }
 
 export function usePanelList<T extends { id: string }>(operation: string, { project_id, task_id }: Scope, {
-  revision, targetId, retainDepth = false,
-}: { revision?: number | boolean; targetId?: string; retainDepth?: boolean } = {}) {
+  revision, targetId, retainDepth = false, discardOnRefresh = false,
+}: { revision?: number | boolean; targetId?: string; retainDepth?: boolean; discardOnRefresh?: boolean } = {}) {
   const [page, setPage] = useState<Page<T>>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -88,6 +88,10 @@ export function usePanelList<T extends { id: string }>(operation: string, { proj
 
   async function load(cursor?: string) {
     const request = ++generation.current;
+    if (!cursor && discardOnRefresh) {
+      loaded.current = undefined;
+      setPage(undefined);
+    }
     const published = publishedId.current;
     const remainingTargets = new Set([targetId, published].filter(id => id !== undefined));
     const previous = loaded.current?.items ?? [];
@@ -521,7 +525,7 @@ function Reminders({ scope, agents, task, identity, label, readOnly, onRefresh, 
   const target = useChangeTarget();
   const targetId = target?.kind === "reminder_due" ? target.source_id : undefined;
   const closed = readOnly || task.status === "done";
-  const page = usePanelList<Reminder>("reminders_list", scope, { targetId, revision: closed });
+  const page = usePanelList<Reminder>("reminders_list", scope, { targetId, revision: closed, discardOnRefresh: true });
   const targetEntry = usePanelTarget(targetId, page.items);
   const action = usePanelAction(onPendingChange);
   const request = useRequestId();
