@@ -473,8 +473,9 @@ export default function App() {
     id: string | null; projectId: string; target?: ChangeTarget; requestedTransition?: BoardColumn;
   } | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [boardQuery, setBoardQuery] = useState({ key: '', revision: 0 });
   const [columnState, setColumnState] = useState<{
-    projectId: string; refresh: number; settings?: BoardStatuses; failure?: unknown;
+    projectId: string; refresh: number; query: typeof boardQuery; settings?: BoardStatuses; failure?: unknown;
   }>();
   const [settingsRefresh, setSettingsRefresh] = useState(0);
   const [updating, setUpdating] = useState(false);
@@ -491,17 +492,20 @@ export default function App() {
     else proceed();
   }, []);
   const refreshBoard = useCallback(() => setRefresh(value => value + 1), []);
+  const updateBoardQuery = useCallback((key: string) => {
+    setBoardQuery(previous => previous.key === key ? previous : { key, revision: previous.revision + 1 });
+  }, []);
 
   useEffect(() => {
     if (!projectId || startup !== "workspace") return;
     let current = true;
     api<BoardStatuses>("board_statuses_get", { project_id: projectId }).then(settings => {
-      if (current) setColumnState({ projectId, refresh, settings });
+      if (current) setColumnState({ projectId, refresh, query: boardQuery, settings });
     }).catch(failure => {
-      if (current) setColumnState({ projectId, refresh, failure });
+      if (current) setColumnState({ projectId, refresh, query: boardQuery, failure });
     });
     return () => { current = false; };
-  }, [projectId, startup, refresh]);
+  }, [projectId, startup, refresh, boardQuery]);
 
   useEffect(() => {
     const query = matchMedia("(max-width: 780px)");
@@ -683,6 +687,7 @@ export default function App() {
   else if (page === "inbox") content = <Inbox key={project.id} project={project} agents={agents} onOpen={openTask} />;
   else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents}
     refresh={boardRefresh} settings={activeColumns?.settings}
+    readyQuery={activeColumns?.query === boardQuery ? boardQuery : undefined} onQueryChange={updateBoardQuery}
     settingsFailure={activeColumns?.failure} onRefresh={refreshBoard}
     getProjectDialogGeneration={() => projectDialogGeneration.current}
     onOpen={(id, requestedTransition) => openTask(id, undefined, requestedTransition)}

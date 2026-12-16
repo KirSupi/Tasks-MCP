@@ -184,6 +184,80 @@ test('saving a task refreshes the project columns and reveals tasks moved into a
   await expect(column(page, 'Бэклог').getByRole('button', { name: moved.title, exact: true })).toBeVisible();
 });
 
+for (const action of ['search', 'overdue filter'] as const) {
+  test(`${action} discovers a newly enabled column before querying tasks`, async ({ page, request, baseURL }) => {
+    const url = baseURL!;
+    const project = await createProject(request, url, `Проверка запроса: ${action}`);
+    const task = await createTask(request, url, project, 'Перенесённая задача', { due_at: '2000-01-01T00:00:00Z' });
+    await openBoard(page, project);
+    await expect(column(page, 'К выполнению').getByRole('button', { name: task.title, exact: true })).toBeVisible();
+    const project_id = project.id;
+    const settings = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id });
+    await operation(request, url, 'board_statuses_set', {
+      project_id, expected_version: settings.version,
+      columns: settings.columns.map(item => item.id === 'backlog' ? { ...item, enabled: true } : item),
+    });
+    await operation(request, url, 'task_move', {
+      project_id, task_id: task.id, expected_version: task.version, status: 'todo', column_id: 'backlog',
+    });
+
+    if (action === 'search') {
+      await page.getByRole('searchbox', { name: 'Поиск задач' }).fill(task.title);
+    } else {
+      await page.getByRole('button', { name: 'Фильтр', exact: true }).click();
+      await page.getByRole('checkbox', { name: 'Только просроченные' }).check();
+    }
+    await expect(column(page, 'Бэклог').getByRole('button', { name: task.title, exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Задачи не найдены' })).toBeHidden();
+  });
+}
+
+test('returning to a previous filter waits for its new task pages', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Быстрое переключение фильтра');
+  const task = await createTask(request, url, project, 'Задача без просрочки');
+  await openBoard(page, project);
+  const card = column(page, 'К выполнению').getByRole('button', { name: task.title, exact: true });
+  await expect(card).toBeVisible();
+
+  let configsRequested!: () => void;
+  let releaseConfigs!: () => void;
+  const configsStarted = new Promise<void>(resolve => { configsRequested = resolve; });
+  const configDelay = new Promise<void>(resolve => { releaseConfigs = resolve; });
+  await page.route('**/api/v1/operations/board_statuses_get', async route => {
+    configsRequested();
+    await configDelay;
+    await route.continue();
+  }, { times: 1 });
+
+  let tasksRequested!: () => void;
+  let releaseTasks!: () => void;
+  const tasksStarted = new Promise<void>(resolve => { tasksRequested = resolve; });
+  const taskDelay = new Promise<void>(resolve => { releaseTasks = resolve; });
+  await page.route('**/api/v1/operations/board_get', async route => {
+    const { column_id, overdue } = route.request().postDataJSON();
+    if (column_id === 'todo' && !overdue) {
+      tasksRequested();
+      await taskDelay;
+    }
+    await route.continue();
+  });
+
+  try {
+    await page.getByRole('button', { name: 'Фильтр', exact: true }).click();
+    const filter = page.getByRole('checkbox', { name: 'Только просроченные' });
+    await filter.check();
+    await configsStarted;
+    await filter.uncheck();
+    await tasksStarted;
+    await expect(card).toBeHidden();
+  } finally {
+    releaseTasks();
+    releaseConfigs();
+  }
+  await expect(card).toBeVisible();
+});
+
 test('an obsolete exact-column query recovers after another administrator resets the project', async ({ page, request, baseURL }) => {
   const url = baseURL!;
   const project = await createProject(request, url, 'Сброс в другом окне');
@@ -200,14 +274,15 @@ test('an obsolete exact-column query recovers after another administrator resets
   await openBoard(page, project);
   await expect(column(page, custom.name).getByRole('button', { name: task.title, exact: true })).toBeVisible();
 
-  await operation(request, url, 'board_statuses_set', {
-    project_id, expected_version: override.version, columns: null,
-    remaps: [{ from_column_id: custom.id, to_column_id: 'todo', expected_count: 1 }],
-  });
+  let signalRequested!: () => void;
+  const exactRequested = new Promise<void>(resolve => { signalRequested = resolve; });
   let releaseObsolete!: () => void;
   const delayed = new Promise<void>(resolve => { releaseObsolete = resolve; });
   await page.route('**/api/v1/operations/board_get', async route => {
-    if (route.request().postDataJSON().column_id === custom.id) await delayed;
+    if (route.request().postDataJSON().column_id === custom.id) {
+      signalRequested();
+      await delayed;
+    }
     await route.continue();
   });
   const obsolete = page.waitForResponse(response => response.status() === 400
@@ -216,6 +291,11 @@ test('an obsolete exact-column query recovers after another administrator resets
   try {
     await search.fill(task.title);
     await search.press('Enter');
+    await exactRequested;
+    await operation(request, url, 'board_statuses_set', {
+      project_id, expected_version: override.version, columns: null,
+      remaps: [{ from_column_id: custom.id, to_column_id: 'todo', expected_count: 1 }],
+    });
     await page.getByRole('button', { name: 'Колонки', exact: true }).click();
     await row(page, 'В работе').getByRole('textbox', { name: 'Название' }).fill('Черновик после сброса');
   } finally {

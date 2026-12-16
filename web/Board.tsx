@@ -56,6 +56,8 @@ type Props = {
   refresh: number;
   settings?: BoardStatuses;
   settingsFailure?: unknown;
+  readyQuery?: { key: string; revision: number };
+  onQueryChange: (key: string) => void;
   onRefresh: () => void;
   getProjectDialogGeneration: () => number;
   onOpen: (id: string, requestedTransition?: BoardColumn) => void;
@@ -210,7 +212,7 @@ export default function Board(props: Props) {
   return <ProjectBoard key={props.project.id} {...props} />;
 }
 
-function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, onRefresh,
+function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, readyQuery, onQueryChange, onRefresh,
   getProjectDialogGeneration, onOpen, onCreate }: Props) {
   useLanguage();
   const [archive, setArchive] = useState(false);
@@ -247,9 +249,13 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   if (!archive && overdue) query.overdue = true;
   if (archive && status) query.column_id = status;
   const filtered = !!(selectedAssignee || status || appliedSearch || query.overdue);
+  // Key the request by user inputs, without the definitions it is about to load.
+  const queryKey = archive || appliedSearch || selectedAssignee || columnFilter || query.overdue
+    ? JSON.stringify([archive, appliedSearch, selectedAssignee, columnFilter, query.overdue])
+    : '';
   const columns = enabled.filter(column => !status || column.id === status);
-  const scopes: Scope[] = !settings ? [] : archive ? ['archive'] : columns.map(column => column.id);
-  const generation = JSON.stringify([refresh, project.archived, settings?.version, query, scopes]);
+  const scopes: Scope[] = !settings || readyQuery?.key !== queryKey ? [] : archive ? ['archive'] : columns.map(column => column.id);
+  const generation = JSON.stringify([refresh, readyQuery?.revision, project.archived, settings?.version, query, scopes]);
   const { pages, load } = useTaskPages(query, scopes, columns, generation);
   const empty = scopes.length > 0 && scopes.every(scope => {
     const state = pages[scope];
@@ -259,6 +265,10 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const partial = scopes.some(scope => pages[scope]?.page?.next_cursor);
   const fullyLoaded = scopes.length > 0 && scopes.every(scope => pages[scope]?.page && !pages[scope]?.error);
   const addColumn = !project.archived && !archive && !status;
+
+  useEffect(() => {
+    onQueryChange(queryKey);
+  }, [onQueryChange, queryKey]);
 
   useEffect(() => {
     if (!settings || recoveredVersion.current === settings.version) return;
