@@ -222,3 +222,36 @@ test('long Cyrillic titles wrap within the card and columns scroll within the mo
   await scroll.evaluate(element => { element.scrollLeft = element.scrollWidth; });
   await expect(page.getByRole('region', { name: 'Готово', exact: true })).toBeInViewport();
 });
+
+test('a board card visibly shows the localized deadline including year and time', async ({ page, request, baseURL }) => {
+  await page.setViewportSize({ width: 375, height: 780 });
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Сроки задач');
+  const due = '2099-02-27T18:37:00.000Z';
+  const task = await createTask(request, url, project, 'Задача со сроком', { due_at: due });
+  await openBoard(page, project);
+
+  const card = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: task.title, exact: true }) });
+  const deadline = card.getByText(/27 февр\. 2099 г\., 18:37/);
+  await expect(deadline).toBeInViewport();
+  await expect(deadline).toHaveAttribute('datetime', due);
+});
+
+test('a maximum-length project name leaves usable board space in landscape', async ({ page, request, baseURL }) => {
+  await page.setViewportSize({ width: 667, height: 320 });
+  const url = baseURL!;
+  const name = 'Ш'.repeat(200);
+  const project = await operation<{ id: string; name: string }>(request, url, 'project_create', {
+    name, request_id: crypto.randomUUID(),
+  });
+  const task = await createTask(request, url, project, 'Задача видна в альбомной ориентации');
+  await openBoard(page, project);
+
+  const scroll = page.getByTestId('board-scroll');
+  const visibleHeight = await scroll.evaluate(element => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return Math.min(bottom, window.innerHeight) - Math.max(top, 0);
+  });
+  expect(visibleHeight).toBeGreaterThanOrEqual(120);
+  await expect(page.getByRole('button', { name: task.title, exact: true })).toBeInViewport();
+});

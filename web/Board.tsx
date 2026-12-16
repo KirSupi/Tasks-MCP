@@ -168,7 +168,6 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
   const local = task.due_at ? toLocal(task.due_at) : '';
   // toLocal already applies the configured time zone.
   const date = local ? new Date(`${local}Z`) : null;
-  const dateOptions = { month: 'short', day: 'numeric', timeZone: 'UTC' } as const;
   const priority = {
     high: t('High priority', 'Высокий приоритет'),
     normal: t('Normal priority', 'Обычный приоритет'),
@@ -194,11 +193,16 @@ function TaskDetails({ task, assignee, onOpen }: { task: Task; assignee?: string
           {date && (
             <span className="board-due" data-overdue={!!overdue}>
               <CalendarDays aria-hidden="true" size={12} />
-              <time dateTime={task.due_at ?? undefined}
-                title={date.toLocaleString(locale(), { ...dateOptions, year: 'numeric', hour: 'numeric', minute: '2-digit' })}>
-                {date.toLocaleDateString(locale(), dateOptions)}
-              </time>
-              {overdue && <><span aria-hidden="true">·</span><span>{t('Overdue', 'Просрочено')}</span></>}
+              <span>
+                <time dateTime={task.due_at ?? undefined}>
+                  {date.toLocaleString(locale(), {
+                    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+                  })}
+                </time>
+                {overdue && <>{' '}<span className="board-due-overdue">
+                  <span aria-hidden="true">· </span><span>{t('Overdue', 'Просрочено')}</span>
+                </span></>}
+              </span>
             </span>
           )}
           {assignee && (

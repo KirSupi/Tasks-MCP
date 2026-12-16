@@ -17,7 +17,17 @@
 }
 .board-project-heading .project-mark svg { width: 25px; height: 25px; }
 .board-heading-text { min-width: 0; flex: 1; }
-.board-heading h1 { font-size: 25px; line-height: 1.2; letter-spacing: -.045em; font-weight: 700; overflow-wrap: anywhere; }
+.board-heading h1 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 25px;
+  line-height: 1.2;
+  letter-spacing: -.045em;
+  font-weight: 700;
+}
 .board-heading-text p { margin-top: 4px; color: var(--muted); font-size: 12px; }
 .board-create { flex: none; margin-inline-start: auto; }
 .board-toolbar {
@@ -180,7 +190,10 @@
 .board-task-title:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--board-card-radius, 10px); }
 .board-task-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; min-height: 18px; color: var(--muted); font-size: 11px; }
 .board-task-facts > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
-.board-due { margin-inline-end: auto; white-space: nowrap; }
+.board-task-facts > .board-due { align-items: flex-start; margin-inline-end: auto; }
+.board-due svg { margin-top: 2px; }
+.board-due time { overflow-wrap: anywhere; }
+.board-due-overdue { white-space: nowrap; }
 .board-due[data-overdue="true"] { color: var(--danger); }
 .board-assignee > span { min-width: 0; overflow-wrap: anywhere; }
 .board-card-action.ui-button {
@@ -273,7 +286,7 @@
   .board-project-heading { gap: 9px; }
   .board-project-heading .project-mark { width: 38px; height: 38px; border-radius: 8px; }
   .board-project-heading .project-mark svg { width: 20px; height: 20px; }
-  .board-heading h1 { font-size: 21px; }
+  .board-heading h1 { display: block; font-size: 21px; }
   .board-heading-text p { font-size: 11px; }
   .board-heading-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .board-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 11px; }
@@ -283,4 +296,12 @@
 }
 @media (max-width: 350px) {
   .board-search kbd { display: none; }
+}
+@media (orientation: landscape) and (max-height: 430px) {
+  .board-heading { padding-top: 10px; }
+  .board-heading h1 { display: block; font-size: 21px; }
+  .board-heading-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .board-toolbar { min-height: 40px; margin-top: 6px; }
+  .board-column-heading { height: 42px; }
+  .board-scroll { min-height: 130px; }
 }
