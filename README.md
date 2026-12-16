@@ -35,6 +35,16 @@ Preferences apply to all projects in the current browser. They do not change pro
 - Choose **Display → Show assignees** to show assignees on cards. The board remembers this choice in your browser.
 - To change a task’s status, drag its card to another column or open the card’s ellipsis (**Move task**) and choose a status. Select the card itself to open task details in the right-side sheet.
 
+### Customize columns
+
+Open **Columns** on the board to change the current project. Enable a preset such as **Blocked** or **Testing**, or choose **Add column** to create a stage with its own name, icon and color. Drag a row or use its arrow buttons, then choose **Save columns**.
+
+Projects follow the shared defaults in **Settings → Board & statuses** until you save a project-specific layout. For example, enable **Testing** in one project and move it before **Done**. Other projects keep their existing order. Returning to the shared layout also restores inheritance for future changes.
+
+Every column belongs to one of four workflow categories: To do, In progress, In review or Done. Keep at least one column enabled per category. If a change would hide tasks, select a replacement in the same category and confirm the move. Counts include archived tasks.
+
+MCP clients can call `board_statuses_get` with `project_id` to discover enabled columns. Use `status` for a whole category or include `column_id` to filter or move to a specific column. See [Work on a task](skills/task-work/SKILL.md) for an example.
+
 ## Agent skills
 
 Read the guides in [Help](http://127.0.0.1:8765/#help), or retrieve them through MCP with `skills_list` and `skill_get`.
