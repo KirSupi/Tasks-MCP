@@ -1,6 +1,7 @@
 /node_modules/
 /dist/
 /.superpowers/
+/.serena/
 /docs/
 /.opencode/
 /.claude/
