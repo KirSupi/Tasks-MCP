@@ -7,6 +7,8 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openStore, type Store } from '../src/db.js';
+import { getAdmin } from '../src/auth.js';
+import { createService } from '../src/operations.js';
 
 const entry = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const exec = promisify(execFile);
@@ -36,6 +38,7 @@ function fixture(t: TestContext) {
   const env: NodeJS.ProcessEnv = { ...process.env, TRACKER_DB: path, NODE_OPTIONS: '' };
   delete env.TRACKER_PORT;
   delete env.TRACKER_ADMIN_KEY;
+  delete env.TRACKER_PERSON_KEY;
   return {
     open: () => store ??= openStore(path),
     run(args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
@@ -63,6 +66,37 @@ test('invalid options fail without echoing input or writing a profile', (t) => {
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /^validation:/);
   assert.ok(!result.stderr.includes('never-echo-this'));
+});
+
+test('authenticated bootstrap isolates duplicate agent refs by owner and refuses foreign projects', (t) => {
+  const cli = fixture(t);
+  const store = cli.open();
+  const admin = getAdmin(store.db);
+  const { execute } = createService(store);
+  const key = execute(admin, 'key_create', { owner: admin, name: 'Admin' });
+  execute(admin, 'auth_set', { enabled: true, admin_key: key.secret });
+  const alice = execute(admin, 'person_create', { name: 'Alice' });
+  const bob = execute(admin, 'person_create', { name: 'Bob' });
+  const aliceEnv = { TRACKER_PERSON_KEY: alice.key.secret };
+  const bobEnv = { TRACKER_PERSON_KEY: bob.key.secret };
+
+  const a = output<Profile>(cli.run(bootstrap, aliceEnv));
+  const b = output<Profile>(cli.run(otherProject, bobEnv));
+  assert.notEqual(a.agent_id, b.agent_id);
+  assert.equal(output<Profile>(cli.run(bootstrap, aliceEnv)).credential_status, 'reuse_saved');
+  for (const [args, env] of [
+    [bootstrap, bobEnv],
+    [[...otherProject, '--owner-id', alice.person.id], bobEnv],
+  ] as const) {
+    const result = cli.run([...args], env);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^not_found:/);
+  }
+  assert.equal(store.db.prepare('SELECT owner_id FROM agent_profiles WHERE agent_id = ?').get(a.agent_id)?.owner_id, alice.person.id);
+  assert.equal(store.db.prepare('SELECT person_id FROM project_owners WHERE project_id = ?').get(b.project_id)?.person_id, bob.person.id);
+  assert.equal(output<Profile>(cli.run([...bootstrap, '--owner-id', alice.person.id], {
+    TRACKER_ADMIN_KEY: key.secret,
+  })).agent_id, a.agent_id);
 });
 
 test('trusted bootstrap uses refs independently of names and preserves existing memberships', (t) => {

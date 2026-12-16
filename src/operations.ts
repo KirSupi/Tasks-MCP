@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { agentOperations, schemas, type Operation } from './contracts.js';
+import { agentOperations, agentSchemas, schemas, type Operation } from './contracts.js';
 import { AppError, fail, type Context, type Handler, type Principal } from './core.js';
 import type { openStore } from './db.js';
-import { handlers as authHandlers } from './auth.js';
+import { assertCurrentCredential, handlers as authHandlers } from './auth.js';
+import { assertTaskAttachmentWritable, mayRenameProject, projectAccess, projectParticipant, requireHuman, requireProjectManager } from './authorization.js';
 import { handlers as projectHandlers } from './domain/projects.js';
+import { handlers as boardStatusHandlers } from './domain/board-statuses.js';
 import { handlers as taskHandlers } from './domain/tasks.js';
-import { handlers as collaborationHandlers } from './domain/collaboration.js';
+import { getWritableContextTask, handlers as collaborationHandlers } from './domain/collaboration.js';
 import { purgeExpiredDrafts } from './domain/files.js';
 import { assertReminderSetAccess, handlers as inboxHandlers } from './domain/inbox.js';
 import { canonicalJson, getTask } from './domain/shared.js';
@@ -14,6 +16,7 @@ import type { Language } from './messages.js';
 
 const handlers: Record<string, Handler> = {
   ...projectHandlers,
+  ...boardStatusHandlers,
   ...taskHandlers,
   ...collaborationHandlers,
   ...inboxHandlers,
@@ -28,6 +31,8 @@ const projectWrites = new Set<string>([
   'reminder_cancel', 'inbox_ack', 'handoff_add', 'code_ref_add', 'code_ref_remove',
 ]);
 const assigneeWrites = new Set<string>(['handoff_add', 'code_ref_add']);
+const adminOperations = new Set<string>(['people_list', 'person_create', 'settings_update', 'auth_set']);
+const ownerOperations = new Set<string>(['project_archive', 'task_archive', 'project_member_set', 'project_owner_set']);
 const day = 24 * 60 * 60 * 1000;
 
 function hash(value: string | Buffer): string {
@@ -37,26 +42,47 @@ function hash(value: string | Buffer): string {
 function checkActor(ctx: Context): void {
   const { actor, db } = ctx;
   if (!actor || typeof actor.id !== 'string' || (
-    actor.role !== 'admin' && actor.role !== 'agent'
+    actor.role !== 'admin' && actor.role !== 'human' && actor.role !== 'agent'
   ) || !db.prepare('SELECT 1 FROM principals WHERE id = ? AND role = ?').get(actor.id, actor.role)) {
     fail('unauthenticated', ['A valid account is required', 'Требуется действующая учётная запись']);
   }
+  assertCurrentCredential(ctx);
 }
 
-function projectAccess(ctx: Context, projectId: string) {
-  const project = ctx.db.prepare(`
-    SELECT archived FROM projects AS p WHERE p.id = ? AND (
-      ? = 'admin' OR EXISTS (
-        SELECT 1 FROM project_memberships AS m WHERE m.project_id = p.id AND m.agent_id = ?
-      )
-    )
-  `).get(projectId, ctx.actor.role, ctx.actor.id);
-  if (!project) fail('not_found', ['Project not found', 'Проект не найден']);
-  return project;
+function authorize(ctx: Context, name: string, input: any): void {
+  const { actor } = ctx;
+  const project = input.project_id ? projectAccess(ctx, input.project_id) : undefined;
+  if (actor.role === 'agent' && !agentNames.has(name)) {
+    requireHuman(ctx);
+  }
+  if (actor.role !== 'admin' && (adminOperations.has(name) ||
+    ((name === 'board_statuses_set' || name === 'board_statuses_get') && !project))) {
+    fail('forbidden', ['Administrator privileges are required', 'Требуются права администратора']);
+  }
+  if (ownerOperations.has(name) || (name === 'board_statuses_set' && project)) {
+    requireProjectManager(ctx, input.project_id);
+  }
+  if (name === 'project_rename' && !mayRenameProject(ctx, input.project_id)) {
+    fail('forbidden', ['Project owner privileges are required', 'Требуются права владельца проекта']);
+  }
+  if (actor.role === 'human' && (name === 'agent_create' || name === 'agent_connection_create') &&
+      input.owner_id !== undefined && input.owner_id !== actor.id) {
+    fail('not_found', ['Person not found', 'Пользователь не найден']);
+  }
+  const projectRestore = name === 'project_archive' && input.archived === false;
+  const archivedEdit = (projectWrites.has(name) && !projectRestore) ||
+    (name === 'board_statuses_set' && !input.preview) || name === 'project_owner_set' ||
+    (name === 'project_member_set' && input.enabled);
+  if (project?.archived && archivedEdit) {
+    fail('conflict', ['Project is archived', 'Проект находится в архиве']);
+  }
 }
 
-function parse(name: Operation, input: unknown): any {
-  const result = schemas[name].safeParse(input);
+function parse(name: Operation, input: unknown, role: Principal['role']): any {
+  const schema = role === 'agent' && Object.hasOwn(agentSchemas, name)
+    ? agentSchemas[name as keyof typeof agentSchemas]
+    : schemas[name];
+  const result = schema.safeParse(input);
   if (result.success) return result.data;
 
   const issue = result.error.issues[0];
@@ -78,14 +104,17 @@ function checkReplayTask(ctx: Context, name: string, input: any): void {
     assertReminderSetAccess(ctx, input);
     return;
   }
-  if (!input.task_id) return;
-  const task = getTask(ctx, input, true);
-  if (!assigneeWrites.has(name)) return;
-
-  if (ctx.actor.role === 'agent' && task.assignee_id !== ctx.actor.id) {
-    fail('forbidden', ['Only the assignee can perform this action', 'Действие доступно только исполнителю']);
+  if (name === 'task_create' && input.assignee_id !== null &&
+      !projectParticipant(ctx, input.project_id, input.assignee_id)) {
+    fail('validation', ['The assignee must be a project member', 'Исполнитель должен быть участником проекта'], { field: 'assignee_id' });
   }
-  if (task.status === 'done') fail('conflict', ['Task is closed', 'Задача закрыта']);
+  if (!input.task_id) return;
+  if (assigneeWrites.has(name)) {
+    getWritableContextTask(ctx, input);
+  } else {
+    const task = getTask(ctx, input, true);
+    if (name === 'comment_add' && input.file_ids.length > 0) assertTaskAttachmentWritable(ctx, task);
+  }
 }
 
 function confirmFileReplay(ctx: Context, projectId: string, fileId: string): void {
@@ -157,18 +186,8 @@ export function createService(
           if (!Object.hasOwn(schemas, name) || !Object.hasOwn(handlers, name)) {
             fail('not_found', ['Operation not found', 'Операция не найдена']);
           }
-          if (actor.role === 'agent' && name === 'tasks_list' && input && Object.hasOwn(input, 'archived')) {
-            fail('validation', ['Unknown field', 'Неизвестное поле'], { field: 'archived' });
-          }
-          const parsed = parse(name as Operation, input);
-          const project = parsed.project_id ? projectAccess(ctx, parsed.project_id) : undefined;
-          if (actor.role === 'agent' && !agentNames.has(name)) {
-            fail('forbidden', ['Only an administrator can perform this operation', 'Операция доступна только администратору']);
-          }
-          const projectRestore = name === 'project_archive' && parsed.archived === false;
-          if (project?.archived && projectWrites.has(name) && !projectRestore) {
-            fail('conflict', ['Project is archived', 'Проект находится в архиве']);
-          }
+          const parsed = parse(name as Operation, input, actor.role);
+           authorize(ctx, name, parsed);
           const handler = handlers[name];
           return parsed.request_id
             ? executeWithReplay(ctx, name, handler, parsed, (input as { request_id: string }).request_id)

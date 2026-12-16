@@ -1,13 +1,15 @@
 import express, { type CookieOptions, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
-import { authEnabled, browserSessionLifetimeMs, login, logout, pruneBrowserSessions, resolveAdmin } from './auth.js';
+import { authEnabled, browserSessionLifetimeMs, getAdmin, login, logout, pruneBrowserSessions, resolveHuman } from './auth.js';
 import { AppError, fail } from './core.js';
 import type { openStore } from './db.js';
+import { purgeExpiredDrafts } from './domain/files.js';
 import { mountMcp, parseJsonBody, requireAllowedHost, requireSameOrigin } from './mcp.js';
 import { logOperationError, operationError, type OperationScope } from './operation-errors.js';
 import { createService } from './operations.js';
 import type { Language } from './messages.js';
 
 const sessionCookie = 'tracker_session';
+const expectedActorHeader = 'X-Tracker-Actor';
 const maintenanceIntervalMs = 60 * 1000;
 const endpointOperations = new Map<string, OperationScope>([
   ['GET /api/v1/auth-status', 'auth_status'],
@@ -64,6 +66,15 @@ export function createApp(store: ReturnType<typeof openStore>) {
   app.use(requireAllowedHost);
   const { execute } = createService(store);
 
+  function browserActor(req: Request) {
+    const actor = resolveHuman(store.db, req.headers.cookie);
+    const expectedActor = req.get(expectedActorHeader);
+    if (expectedActor !== undefined && expectedActor !== actor.id) {
+      fail('unauthenticated', ['The signed-in account has changed', 'Учётная запись для этого сеанса изменилась']);
+    }
+    return actor;
+  }
+
   app.get('/health/ready', noStore, (_req, res) => {
     let ready = false;
     try {
@@ -87,6 +98,7 @@ export function createApp(store: ReturnType<typeof openStore>) {
     res.json({ data: {} });
   });
   api.delete('/session', (req, res) => {
+    if (req.get(expectedActorHeader) !== undefined) browserActor(req);
     logout(store.db, req.headers.cookie);
     res.clearCookie(sessionCookie, cookieOptions(req.secure));
     res.json({ data: {} });
@@ -98,7 +110,7 @@ export function createApp(store: ReturnType<typeof openStore>) {
     },
     parseJsonBody(store, (req) => req.params.name === 'file_upload'),
     (req, res) => {
-      const actor = resolveAdmin(store.db, req.headers.cookie);
+      const actor = browserActor(req);
       if (req.body === undefined) fail('validation', ['Expected a JSON object', 'Ожидается объект JSON']);
       res.vary('Accept-Language').json({ data: execute(actor, req.params.name, req.body, requestLanguage(req)) });
     },
@@ -112,11 +124,17 @@ export function createApp(store: ReturnType<typeof openStore>) {
   const timer = setInterval(() => {
     const now = Date.now();
     void mcp.expireIdleSessions(now);
+    const timestamp = new Date(now).toISOString();
     try {
-      pruneBrowserSessions(store.db, new Date(now).toISOString());
+      pruneBrowserSessions(store.db, timestamp);
     } catch (error) {
       // Retry on the next sweep if SQLite is unavailable.
       logOperationError('prune_browser_sessions', operationError(error).body.error.code);
+    }
+    try {
+      store.transaction(() => purgeExpiredDrafts({ db: store.db, actor: getAdmin(store.db), now: timestamp }));
+    } catch (error) {
+      logOperationError('http', operationError(error).body.error.code);
     }
   }, maintenanceIntervalMs);
   timer.unref();

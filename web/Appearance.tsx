@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { Button } from './components/ui/button.js';
 import { setLanguage, t, useLanguage } from './i18n.js';
 import './appearance-controls.css';
 
@@ -79,9 +80,21 @@ function AppearanceChoices<Value extends string>({ legend, kind, options, value,
   </fieldset>;
 }
 
+export function LanguageSelect({ className }: { className: string }) {
+  const language = useLanguage();
+  return <label className={className}>
+    <span>{t('Language', 'Язык')}</span>
+    <select className="ui-input" value={language} onChange={event => {
+      setLanguage(event.currentTarget.value === 'ru' ? 'ru' : 'en');
+    }}>
+      <option value="en" lang="en">English</option>
+      <option value="ru" lang="ru">Русский</option>
+    </select>
+  </label>;
+}
+
 export default function Appearance() {
   const headingId = useId();
-  const language = useLanguage();
   const [preferences, setPreferences] = useState(readAppearance);
   const [status, setStatus] = useState<'reset' | 'unavailable' | ''>('');
 
@@ -97,7 +110,7 @@ export default function Appearance() {
     }
   }
 
-  return <section className="panel workspace-admin-card appearance-controls" aria-labelledby={headingId}>
+  return <section className="shell-surface workspace-admin-card appearance-controls" aria-labelledby={headingId}>
     <div className="workspace-admin-section-heading">
       <p className="workspace-admin-eyebrow">{t('Personal preferences', 'Личные настройки')}</p>
       <h2 id={headingId}>{t('Appearance', 'Внешний вид')}</h2>
@@ -110,27 +123,21 @@ export default function Appearance() {
         onChange={style => apply({ ...preferences, style })}/>
       <AppearanceChoices legend={t('Accent color', 'Цвет акцента')} kind="accent" options={accents} value={preferences.accent}
         onChange={accent => apply({ ...preferences, accent })}/>
-      <label className="workspace-admin-field appearance-density">
-        {t('Interface density', 'Плотность интерфейса')}
-        <select className="field" value={preferences.density} onChange={event => {
-          const selected = densities.find(option => option.value === event.currentTarget.value);
-          if (selected) apply({ ...preferences, density: selected.value });
-        }}>
-          {densities.map(option => <option key={option.value} value={option.value}>{t(option.label[0], option.label[1])}</option>)}
-        </select>
-      </label>
-      <label className="workspace-admin-field appearance-density">
-        {t('Language', 'Язык')}
-        <select className="field" value={language} onChange={event => {
-          setLanguage(event.currentTarget.value === 'ru' ? 'ru' : 'en');
-        }}>
-          <option value="en" lang="en">English</option>
-          <option value="ru" lang="ru">Русский</option>
-        </select>
-      </label>
+      <div className="appearance-selects">
+        <label className="workspace-admin-field">
+          {t('Interface density', 'Плотность интерфейса')}
+          <select className="ui-input" value={preferences.density} onChange={event => {
+            const selected = densities.find(option => option.value === event.currentTarget.value);
+            if (selected) apply({ ...preferences, density: selected.value });
+          }}>
+            {densities.map(option => <option key={option.value} value={option.value}>{t(option.label[0], option.label[1])}</option>)}
+          </select>
+        </label>
+        <LanguageSelect className="workspace-admin-field" />
+      </div>
     </div>
     <div className="workspace-admin-actions">
-      <button className="btn" type="button" onClick={() => apply(defaults, true)}>{t('Reset appearance', 'Сбросить оформление')}</button>
+      <Button variant="outline" onClick={() => apply(defaults, true)}>{t('Reset appearance', 'Сбросить оформление')}</Button>
       <p className="muted" role="status">{{
         reset: t('Appearance reset.', 'Оформление сброшено.'),
         unavailable: t('The browser could not save your appearance. It will apply until you reload.', 'Браузер не сохранил оформление. Оно действует до перезагрузки страницы.'),

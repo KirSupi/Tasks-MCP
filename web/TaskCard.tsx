@@ -1,29 +1,41 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import type { ComponentProps, FormEvent, KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { ComponentProps, FormEvent, KeyboardEvent, RefObject } from 'react';
+import { Archive, ArchiveRestore, CalendarDays, Check, ChevronDown, Ellipsis, Flag, Pencil, X } from 'lucide-react';
 import Markdown from 'react-markdown';
-import { api, fromLocal, toLocal, uuid } from './api.js';
-import type { Agent, Project } from './api.js';
+import type { BoardColumn, BoardStatuses, Person, Principal, ProjectAccess, TaskStatus } from '../src/contracts.js';
+import { api, ApiError, fromLocal, toLocal, uuid } from './api.js';
+import type { Project } from './api.js';
+import { AssigneeMark, AssigneePicker, assigneeName, participantName, type Participant } from './AssigneePicker.js';
+import { behaviorLabel, columnLabel, ColumnIcon } from './board-statuses.js';
 import { useChangeTarget } from './ChangeTarget.js';
 import Collaboration from './Collaboration.js';
+import type { PanelChanges } from './Collaboration.js';
 import ContextPanel from './ContextPanel.js';
+import { Button } from './components/ui/button.js';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.js';
+import { Input } from './components/ui/input.js';
+import { ProjectMark } from './components/ui/project-mark.js';
+import { Sheet, SheetContent, SheetTitle } from './components/ui/sheet.js';
 import { language, locale, t, useLanguage } from './i18n.js';
 import './card.css';
 
+export type TaskNavigationGuard = (proceed: () => void, cancel?: () => void) => void;
+
 type Props = {
   project: Project;
-  agents: Agent[];
+  identity: Person;
+  access?: ProjectAccess;
   taskId: string | null;
-  requestedTransition?: 'review';
+  requestedTransition?: BoardColumn;
+  settings?: BoardStatuses;
+  settingsFailure?: unknown;
+  onReloadColumns: () => void;
+  navigationGuard: RefObject<TaskNavigationGuard | null>;
   onClose: () => void;
   onChanged: () => void;
 };
 
-const statusLabels = () => ({
-  todo: t('To do', 'К выполнению'),
-  in_progress: t('In progress', 'В работе'),
-  review: t('In review', 'На проверке'),
-  done: t('Done', 'Готово'),
-});
 const priorityLabels = () => ({ low: t('Low', 'Низкий'), normal: t('Normal', 'Обычный'), high: t('High', 'Высокий') });
 const outcomeLabels = () => ({
   passed: t('Meets criterion', 'Соответствует'),
@@ -37,7 +49,6 @@ const tabLabels = () => ({
   context: t('Context and history', 'Контекст и история'),
 });
 
-type Status = keyof ReturnType<typeof statusLabels>;
 type Priority = keyof ReturnType<typeof priorityLabels>;
 type Outcome = keyof ReturnType<typeof outcomeLabels>;
 const tabOrder = ['overview', 'terms', 'collaboration', 'context'] as const;
@@ -50,7 +61,7 @@ const changeTabs = new Map<string, Tab>([
   ['review_requested', 'context'],
   ['terms_changed', 'terms'],
 ]);
-type Author = { id: string; role: 'admin' | 'agent' };
+type Author = Principal;
 type Fields = {
   title: string;
   description: string;
@@ -61,7 +72,8 @@ type Fields = {
 type Task = Fields & {
   id: string;
   number: number;
-  status: Status;
+  status: TaskStatus;
+  column_id?: string;
   archived: boolean;
   version: number;
   created_by: Author;
@@ -114,11 +126,28 @@ type Validation = { issue: FieldIssue | null; issueId: string };
 type Edit =
   | { kind: 'fields'; base: Task; draft: FieldDraft }
   | { kind: 'terms'; version: number; base: Terms; draft: TermsDraft }
-  | { kind: 'review'; version: number; criteria: Criterion[]; answers: Record<string, Answer> };
+  | { kind: 'review'; version: number; columnId: string; criteria: Criterion[]; answers: Record<string, Answer> };
 
 const emptyFields: FieldDraft = { title: '', description: '', priority: 'normal', assignee_id: '', due_at: '' };
 const noTerms: TermsDraft = { criteria: [], out_of_scope: '' };
 const noAnswer: Answer = { outcome: '', note: '' };
+
+function fieldsChanged(draft: FieldDraft, base: FieldDraft) {
+  return (Object.keys(base) as (keyof FieldDraft)[]).some(field => draft[field] !== base[field]);
+}
+
+function termsChanged(draft: TermsDraft, base: TermsDraft) {
+  return draft.out_of_scope !== base.out_of_scope || draft.criteria.length !== base.criteria.length
+    || draft.criteria.some((criterion, index) =>
+      criterion.id !== base.criteria[index].id || criterion.text !== base.criteria[index].text);
+}
+
+function editChanged(edit: Edit | null) {
+  if (!edit) return false;
+  if (edit.kind === 'fields') return fieldsChanged(edit.draft, fieldDraft(edit.base));
+  if (edit.kind === 'terms') return termsChanged(edit.draft, draftTerms(edit.base));
+  return Object.values(edit.answers).some(({ outcome, note }) => outcome !== '' || note !== '');
+}
 
 function fieldDraft(task: Task): FieldDraft {
   const { title, description, priority, assignee_id, due_at } = task;
@@ -171,7 +200,7 @@ function rebase(edit: Edit | null, latest: CardData): Edit | null {
       const answer = edit.answers[id];
       if (answer && previousText.get(id) === text) answers[id] = answer;
     }
-    return { kind: 'review', version: latest.task.version, criteria, answers };
+    return { ...edit, version: latest.task.version, criteria, answers };
   }
   const oldText = new Map(edit.base.criteria.map(({ id, text }) => [id, text]));
   const currentText = new Map(latest.terms.criteria.map(({ id, text }) => [id, text]));
@@ -237,52 +266,55 @@ function termsIssue(draft: TermsDraft): FieldIssue | null {
     : null;
 }
 
-function TaskFields({ draft, agents, onChange, validation }: {
+function TaskFields({ draft, participants, identity, assign, busy, onChange, validation }: {
   draft: FieldDraft;
-  agents: Agent[];
+  participants: Participant[];
+  identity: Person;
+  assign: boolean;
+  busy: boolean;
   onChange: (draft: FieldDraft) => void;
   validation: Validation;
 }) {
   const descriptionId = useId();
   const hintId = `${descriptionId}-hint`;
   return <>
-    <div className="task-card-field">
+    <div className="task-card-field task-card-title-field">
       <label htmlFor={`${descriptionId}-title`}>{t('Title', 'Заголовок')}</label>
-      <input className="field" id={`${descriptionId}-title`} value={draft.title} required maxLength={200}
+      <Input id={`${descriptionId}-title`} value={draft.title} required maxLength={200}
         {...fieldAttrs('title', validation)}
         onChange={event => onChange({ ...draft, title: event.target.value })} />
       <FieldMessage field="title" {...validation} />
     </div>
-    <div className="task-card-field">
+    <div className="task-card-field task-card-edit-description">
       <label htmlFor={descriptionId}>{t('Description', 'Описание')}</label>
-      <textarea className="field" id={descriptionId} rows={3} value={draft.description} maxLength={65_536}
+      <textarea className="ui-input task-card-grow" id={descriptionId} rows={3} value={draft.description} maxLength={65_536}
+        placeholder={t('Add a description…', 'Добавьте описание…')}
         {...fieldAttrs('description', validation, hintId)}
         onChange={event => onChange({ ...draft, description: event.target.value })} />
       <FieldMessage field="description" {...validation} />
       <small id={hintId} className="muted">{t('Markdown is supported.', 'Поддерживается Markdown.')}</small>
     </div>
-    <div className="task-card-fields-grid">
-      <label className="task-card-field">{t('Assignee', 'Исполнитель')}
-        <select className="field" value={draft.assignee_id}
-          onChange={event => onChange({ ...draft, assignee_id: event.target.value })}>
-          <option value="">{t('Unassigned', 'Не назначен')}</option>
-          {draft.assignee_id && !agents.some(agent => agent.id === draft.assignee_id) &&
-            <option value={draft.assignee_id}>{t('Agent unavailable', 'Агент недоступен')}</option>}
-          {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-        </select>
-      </label>
-      <label className="task-card-field">{t('Priority', 'Приоритет')}
-        <select className="field" value={draft.priority}
-          onChange={event => onChange({ ...draft, priority: event.target.value as Priority })}>
-          {Object.entries(priorityLabels()).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
-      <div className="task-card-field">
-        <label htmlFor={`${descriptionId}-due`}>{t('Due date', 'Срок')}</label>
-        <input className="field" id={`${descriptionId}-due`} type="datetime-local" value={draft.due_at}
-          {...fieldAttrs('due_at', validation)}
-          onChange={event => onChange({ ...draft, due_at: event.target.value })} />
-        <FieldMessage field="due_at" {...validation} />
+    <div className="task-card-sidebar task-card-edit-properties">
+      <h3>{t('Properties', 'Параметры')}</h3>
+      <div className="task-card-fields-grid">
+         <div className="task-card-field">{t('Assignee', 'Исполнитель')}
+           {assign ? <AssigneePicker label={t('Assignee', 'Исполнитель')} identity={identity} participants={participants}
+             disabled={busy} value={draft.assignee_id || null} onChange={id => onChange({ ...draft, assignee_id: id ?? '' })}/>
+             : <span className="muted">{assigneeName(draft.assignee_id, participants)}</span>}
+         </div>
+        <label className="task-card-field">{t('Priority', 'Приоритет')}
+          <select className="ui-input" value={draft.priority}
+            onChange={event => onChange({ ...draft, priority: event.target.value as Priority })}>
+            {Object.entries(priorityLabels()).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <div className="task-card-field">
+          <label htmlFor={`${descriptionId}-due`}>{t('Due date', 'Срок')}</label>
+          <Input id={`${descriptionId}-due`} type="datetime-local" value={draft.due_at}
+            {...fieldAttrs('due_at', validation)}
+            onChange={event => onChange({ ...draft, due_at: event.target.value })} />
+          <FieldMessage field="due_at" {...validation} />
+        </div>
       </div>
     </div>
   </>;
@@ -307,14 +339,14 @@ function TermsFields({ draft, onChange, validation }: {
   return <>
     <div className="task-card-section-heading">
       <h4>{t('Acceptance criteria', 'Критерии приёмки')}</h4>
-      <button type="button" className="btn" disabled={draft.criteria.length >= 50}
+      <Button variant="outline" disabled={draft.criteria.length >= 50}
         onClick={() => {
           const key = uuid();
           addedCriterion.current = key;
           onChange({ ...draft, criteria: [...draft.criteria, { key, text: '' }] });
         }}>
         {t('+ Add criterion', '+ Добавить критерий')}
-      </button>
+      </Button>
     </div>
     {draft.criteria.length > 0 && <div className="task-card-form" ref={fields}>
       {draft.criteria.map((criterion, index) => {
@@ -322,7 +354,7 @@ function TermsFields({ draft, onChange, validation }: {
         return <div key={criterion.key} className="task-card-criterion-editor">
           <div className="task-card-field">
             <label htmlFor={`${id}-${field}`}>{t(`Criterion ${index + 1}`, `Критерий ${index + 1}`)}</label>
-            <textarea className="field" id={`${id}-${field}`} rows={2} value={criterion.text} required maxLength={1000}
+            <textarea className="ui-input task-card-grow" id={`${id}-${field}`} rows={2} value={criterion.text} required maxLength={1000}
               {...fieldAttrs(field, validation)}
               onChange={event => onChange({
                 ...draft,
@@ -330,15 +362,15 @@ function TermsFields({ draft, onChange, validation }: {
               })} />
             <FieldMessage field={field} {...validation} />
           </div>
-          <button type="button" className="btn" aria-label={t(`Remove criterion ${index + 1}`, `Удалить критерий ${index + 1}`)}
+          <Button variant="ghost" aria-label={t(`Remove criterion ${index + 1}`, `Удалить критерий ${index + 1}`)}
             onClick={() => onChange({ ...draft, criteria: draft.criteria.filter(item => item.key !== criterion.key) })}>
             {t('Remove', 'Удалить')}
-          </button>
+          </Button>
         </div>;
       })}
     </div>}
     <label className="task-card-field">{t('Out of scope', 'Вне задачи')}
-      <textarea className="field" rows={2} value={draft.out_of_scope} maxLength={4000}
+      <textarea className="ui-input task-card-grow" rows={2} value={draft.out_of_scope} maxLength={4000}
         onChange={event => onChange({ ...draft, out_of_scope: event.target.value })} />
     </label>
   </>;
@@ -371,13 +403,14 @@ function ReviewSnapshot({ review, revision, authorName }: {
   </section>;
 }
 
-function displayDate(value: string | null) {
+function displayDate(value: string | null, compact = false) {
   if (!value) return t('Not set', 'Не задан');
   const local = toLocal(value);
   // toLocal already applies the configured time zone.
-  return language() === 'ru' ? local.replace('T', ' ')
+  return !compact && language() === 'ru' ? local.replace('T', ' ')
     : new Date(`${local}Z`).toLocaleString(locale(), {
       year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+      hourCycle: compact ? 'h23' : undefined,
     });
 }
 
@@ -400,48 +433,70 @@ export default function TaskCard(props: Props) {
   return <TaskCardDialog key={`${props.project.id}:${props.taskId ?? ''}`} {...props} />;
 }
 
-function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose, onChanged }: Props) {
+function TaskCardDialog({ project, identity, access, taskId, requestedTransition, settings, settingsFailure, onReloadColumns,
+  navigationGuard, onClose, onChanged }: Props) {
   useLanguage();
   const target = useChangeTarget();
   const [cardId, setCardId] = useState(taskId);
   const [data, setData] = useState<CardData | null>(null);
   const [tab, setTab] = useState<Tab>(() => (target ? changeTabs.get(target.kind) : undefined) ?? 'overview');
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set<Tab>([tab]));
   const [focusedTab, setFocusedTab] = useState<Tab | null>(null);
   const [fields, setFields] = useState(emptyFields);
   const [initialTerms, setInitialTerms] = useState(noTerms);
   const [termsExpanded, setTermsExpanded] = useState(false);
   const [issue, setIssue] = useState<FieldIssue | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [targetStatus, setTargetStatus] = useState<Status | null>(null);
+  const [targetColumnId, setTargetColumnId] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof errorInfo> | null>(null);
   const [loadError, setLoadError] = useState<ReturnType<typeof errorInfo> | null>(null);
   const [notice, setNotice] = useState<keyof ReturnType<typeof noticeMessages> | null>(null);
   const [loading, setLoading] = useState(Boolean(cardId));
   const [busy, setBusy] = useState(false);
-  const root = useRef<HTMLElement>(null);
+  const [panelsBusy, setPanelsBusy] = useState(false);
+  const [nestedDrafts, setNestedDrafts] = useState<Record<string, boolean>>({});
+  const [discard, setDiscard] = useState<{ proceed: () => void; cancel?: () => void } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const origin = useRef(document.activeElement);
+  const resumeFocus = useRef<HTMLElement | null>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
   const scrollArea = useRef<HTMLDivElement>(null);
   const tabButtons = useRef<Partial<Record<Tab, HTMLButtonElement>>>({});
   const id = useId();
   const formId = `${id}-form`;
   const validation = { issue, issueId: `${id}-issue` };
   const requestSequence = useRef(0);
-  const pendingReview = useRef(requestedTransition === 'review');
+  const pendingReview = useRef(requestedTransition);
   const mutationInProgress = useRef(false);
+  const pendingPanelMutations = useRef(0);
   const createAttempt = useRef<{ payload: string; id: string } | null>(null);
   const editKind = edit?.kind;
-  const projectAgents = agents.filter(agent => agent.project_ids.includes(project.id));
+  const participants = access?.participants ?? [];
+  const capabilities = access?.capabilities;
   const task = data?.task;
   const archived = project.archived || Boolean(task?.archived);
-  const statuses = statusLabels();
+  const writable = !archived && !!capabilities && (task?.status !== 'done' || capabilities.approve_tasks);
+  const canAssign = writable && !!capabilities?.assign_tasks;
+  const canEditTerms = writable && task?.status !== 'done' && (!data?.terms.locked_by_admin || capabilities?.edit_protected_terms);
+  const columns = settings?.columns.filter(column => column.enabled) ?? [];
+  const currentColumnId = task?.column_id ?? task?.status;
+  const destinations = columns.filter(column => column.id === currentColumnId || capabilities?.approve_tasks || column.status !== 'done');
+  const currentColumn = settings?.columns.find(column => column.id === currentColumnId);
+  const destination = writable ? destinations.find(column => column.id === targetColumnId && column.id !== currentColumnId) : undefined;
+  const nameOf = (column: BoardColumn) => columnLabel(column, settings?.defaults ?? []);
   const priorities = priorityLabels();
   const outcomes = outcomeLabels();
   const tabs = tabLabels();
-  const authorName = (author: Author) => author.role === 'admin' ? t('Administrator', 'Администратор')
-    : agents.find(agent => agent.id === author.id)?.name ?? t('Agent', 'Агент');
-  const assignee = task?.assignee_id
-    ? agents.find(agent => agent.id === task.assignee_id)?.name ?? t('Agent unavailable', 'Агент недоступен')
-    : t('Unassigned', 'Не назначен');
+  const knownActors = [...new Map([...(access?.authors ?? []), ...participants].map(actor => [actor.id, actor])).values()];
+  const authorName = (author: Author) => {
+    const entry = knownActors.find(actor => actor.id === author.id);
+    if (entry) return participantName(entry, knownActors);
+    if (author.id === identity.id) return identity.name;
+    const id = author.id.slice(0, 8);
+    return author.role === 'agent' ? t(`Agent ${id}`, `Агент ${id}`) : t(`Person ${id}`, `Человек ${id}`);
+  };
+  const assignee = assigneeName(task?.assignee_id, participants);
 
   async function readCard(id: string, preserveDraft = false) {
     const sequence = ++requestSequence.current;
@@ -453,10 +508,11 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
       if (sequence !== requestSequence.current) return;
       setData(latest);
       if (pendingReview.current) {
-        pendingReview.current = false;
-        if (!project.archived && !latest.task.archived && latest.task.status !== 'review') {
-          if (latest.terms.criteria.length) startReview(latest);
-          else setTargetStatus('review');
+        const requested = pendingReview.current;
+        pendingReview.current = undefined;
+        if (!project.archived && !latest.task.archived) {
+          if (latest.task.status !== 'review' && latest.terms.criteria.length) startReview(latest, requested.id);
+          else setTargetColumnId(requested.id);
         }
       }
       if (preserveDraft) {
@@ -478,16 +534,8 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
   }, [cardId]);
 
   useEffect(() => {
-    const previousFocus = document.activeElement;
-    heading.current?.focus();
-    return () => {
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
-    };
-  }, []);
-
-  useEffect(() => {
     if (editKind === 'review') root.current?.querySelector<HTMLElement>('.task-card-review-heading')?.focus();
-    else if (editKind) root.current?.querySelector<HTMLElement>('form.task-card-form fieldset .field')?.focus();
+    else if (editKind) root.current?.querySelector<HTMLElement>('form.task-card-form fieldset .ui-input')?.focus();
   }, [editKind]);
 
   useEffect(() => {
@@ -497,6 +545,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
   function selectTab(next: Tab) {
     if (next !== tab && scrollArea.current) scrollArea.current.scrollTop = 0;
     setTab(next);
+    setVisitedTabs(current => current.has(next) ? current : new Set([...current, next]));
   }
 
   function tabKeyboard(event: KeyboardEvent<HTMLButtonElement>, current: Tab) {
@@ -514,29 +563,44 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
     tabButtons.current[next]?.focus();
   }
 
-  function keyboard(event: KeyboardEvent<HTMLElement>) {
-    if (event.defaultPrevented) return;
-    if (event.key === 'Escape') {
-      event.stopPropagation();
-      if (!mutationInProgress.current) onClose();
-    }
-    if (event.key !== 'Tab') return;
-    const focusable = [...(root.current?.querySelectorAll<HTMLElement>(
-      'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]',
-    ) ?? [])].filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0);
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === heading.current)) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
+  const reportDraft = useCallback((section: string, dirty: boolean) => {
+    setNestedDrafts(current => current[section] === dirty ? current : { ...current, [section]: dirty });
+  }, []);
+  const reportPending: PanelChanges['onPendingChange'] = useCallback(delta => {
+    pendingPanelMutations.current += delta;
+    setPanelsBusy(pendingPanelMutations.current > 0);
+  }, []);
+  const taskDirty = cardId
+    ? editChanged(edit) || Boolean(destination)
+    : fieldsChanged(fields, emptyFields) || termsChanged(initialTerms, noTerms);
+
+  function requestDiscard(proceed: () => void, cancel?: () => void, scope = 'card') {
+    if (mutationInProgress.current || pendingPanelMutations.current > 0) { cancel?.(); return; }
+    const partialDate = root.current?.querySelector<HTMLInputElement>('[data-card-field="due_at"]')?.validity.badInput;
+    const dirty = scope === 'edit' ? editChanged(edit) : taskDirty || Object.values(nestedDrafts).some(Boolean);
+    if (!dirty && !partialDate) { proceed(); return; }
+    if (!discard && document.activeElement instanceof HTMLElement) resumeFocus.current = document.activeElement;
+    setDiscard({ proceed, cancel });
+  }
+
+  useEffect(() => {
+    navigationGuard.current = requestDiscard;
+    return () => { navigationGuard.current = null; };
+  });
+
+  function dismissDiscard(confirmed: boolean) {
+    if (!discard) return;
+    setDiscard(null);
+    if (confirmed) {
+      resumeFocus.current = null;
+      discard.proceed();
+    } else {
+      discard.cancel?.();
     }
   }
 
   async function mutate(operation: () => Promise<void>) {
-    if (mutationInProgress.current) return;
+    if (mutationInProgress.current || pendingPanelMutations.current > 0) return;
     mutationInProgress.current = true;
     setBusy(true);
     setFailure(null);
@@ -546,6 +610,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
       await operation();
       onChanged();
     } catch (error) {
+      if (error instanceof ApiError && error.details.field === 'column_id') onReloadColumns();
       setFailure(errorInfo(error, requestLanguage));
       if (scrollArea.current) scrollArea.current.scrollTop = 0;
     } finally {
@@ -600,7 +665,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
 
   function saveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!data || !edit || blocked || archived) return;
+    if (!data || !edit || blocked || !writable) return;
     let patch: Partial<Fields> | null = {};
     const results: { criterion_id: string; outcome: Outcome; note: string }[] = [];
     if (edit.kind === 'fields') {
@@ -609,11 +674,11 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
       patch = readFieldPatch(edit.draft, edit.base, event.currentTarget);
       if (!patch) return;
     } else if (edit.kind === 'terms') {
-      if (data.task.status === 'done') return;
+      if (!canEditTerms) return;
       const invalid = termsIssue(edit.draft);
       if (invalid) { setIssue(invalid); return; }
     } else {
-      if (data.task.status === 'review') return;
+      if (data.task.status === 'review' || !reviewColumn) return;
       for (const criterion of data.terms.criteria) {
         const answer = edit.answers[criterion.id];
         if (!answer?.outcome) {
@@ -647,45 +712,60 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
           break;
         }
         case 'review': {
-          updated = await api<Task>('task_move', { ...key, expected_version: edit.version, status: 'review', results });
+          updated = await api<Task>('task_move', {
+            ...key, expected_version: edit.version, status: 'review', column_id: edit.columnId, results,
+          });
           break;
         }
       }
       setData(current => current && { ...current, task: updated, terms });
+      if (edit.kind === 'review') setTargetColumnId(null);
       setEdit(null);
       setIssue(null);
-      setTargetStatus(null);
       setNotice(edit.kind === 'review' ? 'review' : 'saved');
       heading.current?.focus();
       await readCard(updated.id);
     });
   }
 
-  function changeTask(operation: 'task_move' | 'task_archive', patch: { status: Status } | { archived: boolean }) {
+  function changeTask(operation: 'task_move' | 'task_archive', patch: { status: TaskStatus; column_id: string } | { archived: boolean }) {
     if (!task) return;
     void mutate(async () => {
       const updated = await api<Task>(operation, {
         project_id: project.id, task_id: task.id, expected_version: task.version, ...patch,
       });
       setData(current => current && { ...current, task: updated });
-      setTargetStatus(null);
+      if (operation === 'task_move') setTargetColumnId(null);
       setNotice(operation === 'task_archive' ? (updated.archived ? 'archived' : 'restored') : 'moved');
       await readCard(updated.id);
     });
   }
 
+  function assignTask(id: string | null) {
+    if (!task || !canAssign || blocked) return;
+    void mutate(async () => {
+      const updated = await api<Task>('task_update', {
+        project_id: project.id, task_id: task.id, expected_version: task.version, patch: { assignee_id: id },
+      });
+      setData(current => current && { ...current, task: updated });
+      setNotice('saved');
+      await readCard(task.id);
+    });
+  }
+
   function move() {
-    if (!data || !targetStatus || targetStatus === data.task.status) return;
-    if (targetStatus === 'review' && data.terms.criteria.length) {
-      startReview(data);
+    if (!data || !destination) return;
+    if (destination.status === 'review' && data.task.status !== 'review' && data.terms.criteria.length) {
+      startReview(data, destination.id);
     } else {
-      changeTask('task_move', { status: targetStatus });
+      changeTask('task_move', { status: destination.status, column_id: destination.id });
     }
   }
 
-  function startReview(card: CardData) {
+  function startReview(card: CardData, columnId: string) {
     selectTab('terms');
-    startEdit({ kind: 'review', version: card.task.version, criteria: card.terms.criteria, answers: {} });
+    setTargetColumnId(null);
+    startEdit({ kind: 'review', columnId, version: card.task.version, criteria: card.terms.criteria, answers: {} });
   }
 
   function startEdit(next: Edit) {
@@ -698,7 +778,6 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
   function cancelEdit() {
     setEdit(null);
     setIssue(null);
-    setTargetStatus(null);
     setFailure(null);
     setNotice(null);
     heading.current?.focus();
@@ -709,20 +788,24 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
     onChanged();
   }
 
-  const blocked = busy || loading || Boolean(cardId && failure?.conflict);
+  const dismissBlocked = busy || panelsBusy;
+  const blocked = dismissBlocked || loading || Boolean(cardId && failure?.conflict);
+  const panelChanges = { onRefresh: refreshNested, onDraftChange: reportDraft, onPendingChange: reportPending };
   const reviewEdit = edit?.kind === 'review' ? edit : null;
+  const reviewColumn = columns.find(column => column.id === reviewEdit?.columnId);
   const creating = !cardId && !project.archived;
   const submitLabel = creating ? t('Create task', 'Создать задачу')
     : edit?.kind === 'terms' ? t('Save terms', 'Сохранить условия')
       : edit?.kind === 'review' ? t('Submit for review', 'Передать на проверку') : t('Save', 'Сохранить');
-  const submitDisabled = blocked || archived
-    || (edit?.kind === 'terms' && task?.status === 'done')
-    || (edit?.kind === 'review' && task?.status === 'review');
-  const panelAttrs = {
-    role: 'tabpanel',
-    id: `${id}-panel-${tab}`,
-    'aria-labelledby': `${id}-tab-${tab}`,
-    tabIndex: 0,
+   const submitDisabled = blocked || archived || (!creating && !writable)
+     || (edit?.kind === 'terms' && !canEditTerms)
+    || (edit?.kind === 'review' && (task?.status === 'review' || !reviewColumn));
+  const overview = tab === 'overview';
+  const showOverview = overview && edit?.kind !== 'fields';
+  const startFieldEdit = () => {
+    if (!task) return;
+    selectTab('overview');
+    startEdit({ kind: 'fields', base: task, draft: fieldDraft(task) });
   };
 
   function clearFieldIssue(event: FormEvent<HTMLDivElement>) {
@@ -736,62 +819,96 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
     apply(draft);
   }
 
-  return <div className="dialog-backdrop task-card-backdrop"
-    onClick={event => { if (event.target === event.currentTarget && !mutationInProgress.current) onClose(); }}>
-    <section ref={root} className="dialog task-card" role="dialog" aria-modal="true"
-      aria-labelledby={`${id}-title`} onKeyDown={keyboard}>
+  return <Sheet open onOpenChange={open => { if (!open) requestDiscard(onClose); }}>
+    <SheetContent ref={root} className="task-card" overlayClassName="task-card-overlay" aria-modal="true"
+      aria-describedby={undefined}
+      onPointerDownOutside={event => {
+        event.preventDefault();
+        const pointer = event.detail.originalEvent;
+        if (pointer.button === 0 && !pointer.ctrlKey) requestDiscard(onClose);
+      }}
+      onOpenAutoFocus={event => { event.preventDefault(); heading.current?.focus(); }}
+      onCloseAutoFocus={event => {
+        event.preventDefault();
+        if (origin.current instanceof HTMLElement && origin.current.isConnected && origin.current !== document.body) {
+          origin.current.focus();
+        } else {
+          document.getElementById('main-content')?.focus();
+        }
+      }}>
       <header className="task-card-header">
-        <div className="task-card-heading">
-          <p className="task-card-project">{project.name}{task && <span>{t(` · Task #${task.number}`, ` · Задача #${task.number}`)}</span>}</p>
-          <h2 id={`${id}-title`} ref={heading} tabIndex={-1} title={task?.title}>
-            {task?.title ?? (cardId ? t('Task card', 'Карточка задачи') : t('New task', 'Новая задача'))}
-          </h2>
-          {task && <div className="task-card-state">
-            <span className={`task-card-status task-card-status-${task.status}`}>{statuses[task.status]}</span>
-            {archived && <span className="muted">{project.archived ? t('Project archived', 'Проект в архиве') : t('Archived', 'В архиве')}</span>}
-          </div>}
+        <ProjectMark />
+        <strong className="task-card-project" title={project.name}>{project.name}</strong>
+        <span className="muted" aria-hidden="true">/</span>
+        <span className="task-card-number">{task ? `#${task.number}` : !cardId ? t('New task', 'Новая задача') : '…'}</span>
+        <div className="task-card-header-actions">
+           {task && !project.archived && capabilities?.archive_tasks && <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label={t('Task actions', 'Действия с задачей')} disabled={Boolean(edit)}>
+                <Ellipsis aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={blocked} onSelect={() => changeTask('task_archive', { archived: !task.archived })}>
+                {task.archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                {task.archived ? t('Restore', 'Восстановить') : t('Archive', 'В архив')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>}
+          <Button variant="ghost" size="icon" aria-label={t('Close task card', 'Закрыть карточку')}
+            onClick={() => requestDiscard(onClose)} disabled={dismissBlocked}><X aria-hidden="true" /></Button>
         </div>
-        <button type="button" className="btn task-card-close" aria-label={t('Close task card', 'Закрыть карточку')}
-          onClick={onClose} disabled={busy}>×</button>
       </header>
 
-      {data && <div className="task-card-tabs" role="tablist" aria-label={t('Task card sections', 'Разделы карточки')}
-        onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTab(null);
-        }}>
-        {tabOrder.map(key => <button type="button" role="tab" key={key}
-          ref={element => { if (element) tabButtons.current[key] = element; else delete tabButtons.current[key]; }}
-          id={`${id}-tab-${key}`} aria-controls={`${id}-panel-${key}`} aria-selected={tab === key}
-          tabIndex={(edit ? tab : focusedTab ?? tab) === key ? 0 : -1}
-          disabled={Boolean(edit) && tab !== key}
-          onFocus={() => setFocusedTab(key)}
-          onKeyDown={event => tabKeyboard(event, key)}
-          onClick={() => selectTab(key)}>{tabs[key]}</button>)}
-      </div>}
-
       <div className="task-card-body" ref={scrollArea} onChange={clearFieldIssue}>
+        <SheetTitle ref={heading} tabIndex={-1} className="task-card-title">
+          {task?.title ?? (cardId ? t('Task card', 'Карточка задачи') : t('New task', 'Новая задача'))}
+        </SheetTitle>
+        {archived && <p className="task-card-archived muted">{project.archived ? t('Project archived', 'Проект в архиве') : t('Archived', 'В архиве')}</p>}
+        {data && <div className="task-card-tabs" role="tablist" aria-label={t('Task card sections', 'Разделы карточки')}
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTab(null);
+          }}>
+          {tabOrder.map(key => <Button variant="ghost" role="tab" key={key}
+            ref={element => { if (element) tabButtons.current[key] = element; else delete tabButtons.current[key]; }}
+            id={`${id}-tab-${key}`} aria-controls={`${id}-panel-${key}`} aria-selected={tab === key}
+            tabIndex={(edit ? tab : focusedTab ?? tab) === key ? 0 : -1}
+            disabled={Boolean(edit) && tab !== key}
+            onFocus={() => setFocusedTab(key)}
+            onKeyDown={event => tabKeyboard(event, key)}
+            onClick={() => selectTab(key)}>{tabs[key]}</Button>)}
+        </div>}
         {failure && <div className="task-card-feedback error" role="alert">
           <p>{failure.conflict && t('Conflict: ', 'Конфликт: ')}{errorMessage(failure)}
             {failure.version !== undefined && t(` Current version: ${failure.version}.`, ` Текущая версия: ${failure.version}.`)}</p>
           {failure.conflict && cardId && <>
             {edit && <p>{t('Your changes are saved in the draft.', 'Ваши правки сохранены в черновике.')}</p>}
-            <button className="btn" type="button" disabled={busy || loading}
-              onClick={() => void readCard(cardId, true)}>{t('Refresh task card', 'Обновить карточку')}</button>
+            <Button variant="outline" disabled={busy || loading}
+              onClick={() => void readCard(cardId, true)}>{t('Refresh task card', 'Обновить карточку')}</Button>
           </>}
         </div>}
         {loadError && <div className="task-card-feedback error" role="alert">
           <p>{errorMessage(loadError)}</p>
-          <button className="btn" type="button" disabled={busy || loading}
-            onClick={() => cardId && void readCard(cardId, Boolean(failure?.conflict))}>{t('Retry loading', 'Повторить загрузку')}</button>
+          <Button variant="outline" disabled={busy || loading}
+            onClick={() => cardId && void readCard(cardId, Boolean(failure?.conflict))}>{t('Retry loading', 'Повторить загрузку')}</Button>
         </div>}
         {notice && <p className="task-card-notice" role="status">{noticeMessages()[notice]}</p>}
+        {settingsFailure != null && <div className="task-card-feedback error" role="alert">
+          <p>{t('Could not load board columns.', 'Не удалось загрузить колонки доски.')}</p>
+          <Button variant="outline" onClick={onReloadColumns}>{t('Reload columns', 'Обновить колонки')}</Button>
+        </div>}
+        {reviewEdit && settings && !reviewColumn && <p className="task-card-warning" role="alert">
+          {t('The selected review column is unavailable. Cancel this submission and choose another column.',
+            'Выбранная колонка проверки недоступна. Отмените отправку и выберите другую колонку.')}
+        </p>}
         {cardId && !data && loading && <p className="muted" role="status">{t('Loading task card…', 'Загрузка карточки…')}</p>}
 
         {!cardId && (project.archived ? <p className="muted">{t('You cannot create tasks in an archived project.', 'В архивном проекте нельзя создавать задачи.')}</p> :
           <form className="task-card-form" id={formId} onSubmit={create} noValidate>
-            <fieldset className="task-card-form" disabled={busy}>
+            <fieldset className="task-card-edit-grid" disabled={busy}>
               <legend className="task-card-visually-hidden">{t('New task fields', 'Поля новой задачи')}</legend>
-              <TaskFields draft={fields} agents={projectAgents} onChange={setFields} validation={validation} />
+               <TaskFields draft={fields} identity={identity} participants={participants} assign={canAssign}
+                 busy={busy} onChange={setFields} validation={validation} />
               <div className="task-card-disclosure">
                 <button type="button" className="task-card-disclosure-toggle"
                   aria-expanded={termsExpanded} aria-controls={`${id}-create-terms`}
@@ -801,9 +918,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
                   <small id={`${id}-create-terms-hint`}>{initialTerms.criteria.length
                     ? t(`Acceptance criteria: ${initialTerms.criteria.length}`, `Критерии приёмки: ${initialTerms.criteria.length}`)
                     : t('Acceptance criteria and task scope', 'Критерии приёмки и границы задачи')}</small>
-                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                    <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
                 <div id={`${id}-create-terms`} className="task-card-disclosure-content" hidden={!termsExpanded}>
                   <div className="task-card-form">
@@ -817,156 +932,218 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, onClose,
 
         {data && tabOrder.filter(key => key !== tab).map(key =>
           <div key={key} role="tabpanel" id={`${id}-panel-${key}`} aria-labelledby={`${id}-tab-${key}`} hidden />)}
-        {data && tab === 'overview' && <div {...panelAttrs}>
-          {edit?.kind === 'fields' ? <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
-            {notice && <details className="task-card-box">
-              <summary>{t('Current task fields on the server', 'Актуальные поля на сервере')}</summary>
-              <p><strong>{data.task.title}</strong></p>
-              <RichText text={data.task.description} empty={t('No description.', 'Без описания.')} />
-              <p>{assignee} · {priorities[data.task.priority]} · {displayDate(data.task.due_at)}</p>
-            </details>}
-            <fieldset className="task-card-form" disabled={busy}>
-              <legend className="task-card-visually-hidden">{t('Edit task', 'Редактирование задачи')}</legend>
-              <TaskFields draft={edit.draft} agents={projectAgents} onChange={draft => setEdit({ ...edit, draft })}
-                validation={validation} />
-            </fieldset>
-          </form> : <div className="task-card-overview">
-            <section className="task-card-description">
-              <div className="task-card-section-heading">
-                <h3>{t('Description', 'Описание')}</h3>
-                {!archived && <button type="button" className="btn" disabled={blocked}
-                  onClick={() => startEdit({ kind: 'fields', base: data.task, draft: fieldDraft(data.task) })}>
-                  {t('Edit', 'Редактировать')}
-                </button>}
+        {data && <div role="tabpanel" id={`${id}-panel-${tab}`} aria-labelledby={`${id}-tab-${tab}`} tabIndex={0}
+          className={showOverview ? 'task-card-overview' : undefined}>
+          {showOverview && <aside className="task-card-sidebar">
+            <h3>{t('Properties', 'Параметры')}</h3>
+            <dl className="task-card-properties">
+              <div>
+                <dt>
+                   {!writable ? t('Status', 'Статус') : <label htmlFor={`${id}-status`}>{t('Status', 'Статус')}</label>}
+                </dt>
+                <dd>
+                   {!writable ? <span className={`task-card-property task-card-status-${data.task.status}`}>
+                     {currentColumn && <ColumnIcon icon={currentColumn.icon} color={currentColumn.color} />}
+                     <span>{currentColumn ? nameOf(currentColumn) : behaviorLabel(data.task.status)}</span>
+                   </span> : <select id={`${id}-status`} className="ui-input" disabled={busy || !settings}
+                     value={destination?.id ?? currentColumnId} onChange={event => setTargetColumnId(event.target.value)}>
+                     {!columns.some(column => column.id === currentColumnId) && <option value={currentColumnId}>
+                       {currentColumn ? nameOf(currentColumn) : behaviorLabel(data.task.status)}
+                     </option>}
+                      {destinations.map(column => <option key={column.id} value={column.id}>{nameOf(column)}</option>)}
+                  </select>}
+                </dd>
               </div>
-              <RichText text={data.task.description} empty={t('No description yet.', 'Описание пока не добавлено.')} />
-            </section>
-            <aside className="task-card-sidebar">
-              <h3>{t('Task properties', 'Параметры задачи')}</h3>
+               <div><dt>{t('Assignee', 'Исполнитель')}</dt><dd className="task-card-property">
+                 {canAssign ? <AssigneePicker value={data.task.assignee_id} participants={participants} identity={identity}
+                   disabled={blocked} label={t('Assignee', 'Исполнитель')} onChange={assignTask}/>
+                   : <><AssigneeMark participant={participants.find(actor => actor.id === task?.assignee_id)}/>{assignee}</>}
+               </dd></div>
+              <div><dt>{t('Priority', 'Приоритет')}</dt><dd className="task-card-property"><Flag aria-hidden="true" />{priorities[data.task.priority]}</dd></div>
+              <div><dt>{t('Due date', 'Срок')}</dt><dd className="task-card-property task-card-due"><CalendarDays aria-hidden="true" />
+                {data.task.due_at ? <time dateTime={data.task.due_at}>{displayDate(data.task.due_at, true)}</time> : displayDate(null)}
+              </dd></div>
+            </dl>
+             {!archived && destination && <Button variant="outline" disabled={blocked}
+               onClick={move}>{destination.status === 'review' && data.task.status !== 'review'
+                ? t('Submit for review', 'Передать на проверку') : t('Change status', 'Изменить статус')}</Button>}
+            <details className="task-card-metadata">
+              <summary>{t('Task metadata', 'Сведения о задаче')}</summary>
               <dl>
-                <div><dt>{t('Assignee', 'Исполнитель')}</dt><dd>{assignee}</dd></div>
                 {data.latest_handoff && <div><dt>{t('Next step', 'Следующий шаг')}</dt><dd>{data.latest_handoff.next_step}</dd></div>}
-                <div><dt>{t('Priority', 'Приоритет')}</dt><dd>{priorities[data.task.priority]}</dd></div>
-                <div><dt>{t('Due date', 'Срок')}</dt><dd>{displayDate(data.task.due_at)}</dd></div>
                 <div><dt>{t('Created by', 'Создал')}</dt><dd>{authorName(data.task.created_by)} · {displayDate(data.task.created_at)}</dd></div>
                 <div><dt>{t('Updated', 'Обновлена')}</dt><dd>{displayDate(data.task.updated_at)} · {t(`Version ${data.task.version}`, `Версия ${data.task.version}`)}</dd></div>
               </dl>
-              {!archived && <div className="task-card-status-controls">
-                <label className="task-card-field">{t('Status', 'Статус')}
-                  <select className="field" disabled={busy} value={targetStatus ?? data.task.status}
-                    onChange={event => setTargetStatus(event.target.value as Status)}>
-                    {Object.entries(statuses).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
-                  </select>
-                </label>
-                <button type="button" className="btn" disabled={!targetStatus || targetStatus === data.task.status || blocked}
-                  onClick={move}>{targetStatus === 'review'
-                    ? t('Submit for review', 'Передать на проверку') : t('Change status', 'Изменить статус')}</button>
-              </div>}
-              {!project.archived && <button type="button" className={`btn${data.task.archived ? '' : ' danger'}`}
-                disabled={blocked} onClick={() => changeTask('task_archive', { archived: !data.task.archived })}>
-                {data.task.archived ? t('Restore', 'Восстановить') : t('Archive', 'В архив')}
-              </button>}
-            </aside>
-          </div>}
-        </div>}
-
-        {data && tab === 'terms' && <div className="task-card-form" {...panelAttrs}>
-          {!reviewEdit && <section className="task-card-box task-card-form">
-            <div className="task-card-section-heading">
-              <h3>{t('Task terms', 'Условия работы')}</h3>
-              {!edit && !archived && data.task.status !== 'done' && <button type="button" className="btn"
-                disabled={blocked} onClick={() => startEdit({
-                  kind: 'terms', version: data.task.version, base: data.terms, draft: draftTerms(data.terms),
-                })}>{t('Edit terms', 'Редактировать условия')}</button>}
-            </div>
-            <p className="muted task-card-revision">{t(`Revision ${data.terms.revision}`, `Редакция ${data.terms.revision}`)}
-              {data.terms.locked_by_admin && <span>{t('Locked by an administrator', 'Защищены администратором')}</span>}
-            </p>
-            {edit?.kind === 'terms' ? <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
+            </details>
+          </aside>}
+          <div className="task-card-main">
+            {edit?.kind === 'fields' && <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
               {notice && <details className="task-card-box">
-                <summary>{t('Current terms on the server', 'Актуальные условия на сервере')}</summary>
-                <CurrentTerms terms={data.terms} />
+                <summary>{t('Current task fields on the server', 'Актуальные поля на сервере')}</summary>
+                <p><strong>{data.task.title}</strong></p>
+                <RichText text={data.task.description} empty={t('No description.', 'Без описания.')} />
+                <p>{assignee} · {priorities[data.task.priority]} · {displayDate(data.task.due_at)}</p>
               </details>}
-              <fieldset className="task-card-form" disabled={busy}>
-                <legend className="task-card-visually-hidden">{t('Edit terms', 'Редактирование условий')}</legend>
-                <TermsFields draft={edit.draft}
-                  onChange={draft => changeTerms(draft, next => setEdit({ ...edit, draft: next }))}
+              <fieldset className="task-card-edit-grid" disabled={busy}>
+                <legend className="task-card-visually-hidden">{t('Edit task', 'Редактирование задачи')}</legend>
+                 <TaskFields draft={edit.draft} identity={identity} participants={participants} assign={canAssign}
+                   busy={busy} onChange={draft => setEdit({ ...edit, draft })}
                   validation={validation} />
               </fieldset>
-            </form> : <CurrentTerms terms={data.terms} />}
-          </section>}
-          {reviewEdit && <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
-            <h3 className="task-card-review-heading" tabIndex={-1}>{t('Review results', 'Результаты проверки')}</h3>
-            <p className="muted">{t('Select a result for each criterion and explain what you checked or why you skipped it.',
-              'Укажите результат по каждому критерию и опишите, что проверили или почему пропустили проверку.')}</p>
-            {data.terms.out_of_scope && <details className="task-card-box">
-              <summary>{t('Out of scope', 'Вне задачи')}</summary>
-              <RichText text={data.terms.out_of_scope} empty="" />
-            </details>}
-            <fieldset className="task-card-form" disabled={busy}>
-              <legend className="task-card-visually-hidden">{t('Results by criterion', 'Результаты по критериям')}</legend>
-              {reviewEdit.criteria.map((criterion, index) => {
-                const answer = reviewEdit.answers[criterion.id] ?? noAnswer;
-                const update = (next: Answer) => setEdit({
-                  ...reviewEdit, answers: { ...reviewEdit.answers, [criterion.id]: next },
-                });
-                return <div key={criterion.id} className="task-card-review-item">
-                  <h4>{index + 1}. {criterion.text}</h4>
-                  <div className="task-card-field">
-                    <label htmlFor={`${id}-outcome-${criterion.id}`}>{t('Result', 'Результат')}</label>
-                    <select className="field" id={`${id}-outcome-${criterion.id}`}
-                      value={answer.outcome} required
-                      {...fieldAttrs(`outcome-${criterion.id}`, validation)}
-                      onChange={event => update({ ...answer, outcome: event.target.value as Answer['outcome'] })}>
-                      <option value="">{t('Select a result', 'Выберите результат')}</option>
-                      {Object.entries(outcomes).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
-                    </select>
-                    <FieldMessage field={`outcome-${criterion.id}`} {...validation} />
-                  </div>
-                  <div className="task-card-field">
-                    <label htmlFor={`${id}-note-${criterion.id}`}>{t('Explanation', 'Пояснение')}</label>
-                    <textarea className="field" id={`${id}-note-${criterion.id}`} rows={2} value={answer.note} required
-                      maxLength={2000}
-                      {...fieldAttrs(`note-${criterion.id}`, validation)}
-                      onChange={event => update({ ...answer, note: event.target.value })} />
-                    <FieldMessage field={`note-${criterion.id}`} {...validation} />
-                  </div>
-                </div>;
-              })}
-            </fieldset>
-            {data.task.status === 'review' && <p className="task-card-warning">
-              {t('The task is already in review. Move it back to In progress before submitting a new report.',
-                'Задача уже на проверке. Чтобы отправить новый отчёт, сначала верните её в работу.')}
-            </p>}
-          </form>}
-          {!reviewEdit && data.latest_review && <ReviewSnapshot review={data.latest_review} revision={data.terms.revision}
-            authorName={authorName} />}
-        </div>}
+            </form>}
+            {showOverview && <>
+              <section className="task-card-description">
+                <h3>{t('Description', 'Описание')}</h3>
+                <div className="task-card-description-surface">
+                  <RichText text={data.task.description} empty={t('No description yet.', 'Описание пока не добавлено.')} />
+                </div>
+              </section>
+              <section className="task-card-terms-preview">
+                <h3>{t('Acceptance criteria', 'Критерии приёмки')}</h3>
+                <CriteriaList criteria={data.terms.criteria} />
+                <Button variant="outline" onClick={() => {
+                  selectTab('terms');
+                  tabButtons.current.terms?.focus({ preventScroll: true });
+                }}>{t('View terms', 'Открыть условия')}</Button>
+              </section>
+            </>}
 
-        {data && tab === 'collaboration' && <div {...panelAttrs}>
-          <Collaboration project={project} agents={agents} task={data.task} files={data.files} onRefresh={refreshNested} />
-        </div>}
-        {data && tab === 'context' && <div {...panelAttrs}>
-          <ContextPanel project={project} data={data} onRefresh={refreshNested} />
+            {tab === 'terms' && <div className="task-card-form">
+              {!reviewEdit && <section className="task-card-box task-card-form">
+                <div className="task-card-section-heading">
+                  <h3>{t('Task terms', 'Условия работы')}</h3>
+                   {!edit && canEditTerms && <Button variant="outline"
+                    disabled={blocked} onClick={() => startEdit({
+                      kind: 'terms', version: data.task.version, base: data.terms, draft: draftTerms(data.terms),
+                    })}>{t('Edit terms', 'Редактировать условия')}</Button>}
+                </div>
+                <p className="muted task-card-revision">{t(`Revision ${data.terms.revision}`, `Редакция ${data.terms.revision}`)}
+                   {data.terms.locked_by_admin && <span>{t('Protected by a project manager', 'Защищены управляющим проектом')}</span>}
+                </p>
+                {edit?.kind === 'terms' ? <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
+                  {notice && <details className="task-card-box">
+                    <summary>{t('Current terms on the server', 'Актуальные условия на сервере')}</summary>
+                    <CurrentTerms terms={data.terms} />
+                  </details>}
+                  <fieldset className="task-card-form" disabled={busy}>
+                    <legend className="task-card-visually-hidden">{t('Edit terms', 'Редактирование условий')}</legend>
+                    <TermsFields draft={edit.draft}
+                      onChange={draft => changeTerms(draft, next => setEdit({ ...edit, draft: next }))}
+                      validation={validation} />
+                  </fieldset>
+                </form> : <CurrentTerms terms={data.terms} />}
+              </section>}
+              {reviewEdit && <form className="task-card-form" id={formId} onSubmit={saveEdit} noValidate>
+                <h3 className="task-card-review-heading" tabIndex={-1}>{t('Review results', 'Результаты проверки')}</h3>
+                <p className="muted">{t('Select a result for each criterion and explain what you checked or why you skipped it.',
+                  'Укажите результат по каждому критерию и опишите, что проверили или почему пропустили проверку.')}</p>
+                {data.terms.out_of_scope && <details className="task-card-box">
+                  <summary>{t('Out of scope', 'Вне задачи')}</summary>
+                  <RichText text={data.terms.out_of_scope} empty="" />
+                </details>}
+                <fieldset className="task-card-form" disabled={busy}>
+                  <legend className="task-card-visually-hidden">{t('Results by criterion', 'Результаты по критериям')}</legend>
+                  {reviewEdit.criteria.map((criterion, index) => {
+                    const answer = reviewEdit.answers[criterion.id] ?? noAnswer;
+                    const update = (next: Answer) => setEdit({
+                      ...reviewEdit, answers: { ...reviewEdit.answers, [criterion.id]: next },
+                    });
+                    return <div key={criterion.id} className="task-card-review-item">
+                      <h4>{index + 1}. {criterion.text}</h4>
+                      <div className="task-card-field">
+                        <label htmlFor={`${id}-outcome-${criterion.id}`}>{t('Result', 'Результат')}</label>
+                        <select className="ui-input" id={`${id}-outcome-${criterion.id}`}
+                          value={answer.outcome} required
+                          {...fieldAttrs(`outcome-${criterion.id}`, validation)}
+                          onChange={event => update({ ...answer, outcome: event.target.value as Answer['outcome'] })}>
+                          <option value="">{t('Select a result', 'Выберите результат')}</option>
+                          {Object.entries(outcomes).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
+                        </select>
+                        <FieldMessage field={`outcome-${criterion.id}`} {...validation} />
+                      </div>
+                      <div className="task-card-field">
+                        <label htmlFor={`${id}-note-${criterion.id}`}>{t('Explanation', 'Пояснение')}</label>
+                        <textarea className="ui-input task-card-grow" id={`${id}-note-${criterion.id}`} rows={2} value={answer.note} required
+                          maxLength={2000}
+                          {...fieldAttrs(`note-${criterion.id}`, validation)}
+                          onChange={event => update({ ...answer, note: event.target.value })} />
+                        <FieldMessage field={`note-${criterion.id}`} {...validation} />
+                      </div>
+                    </div>;
+                  })}
+                </fieldset>
+                {data.task.status === 'review' && <p className="task-card-warning">
+                  {t('The task is already in review. Move it back to In progress before submitting a new report.',
+                    'Задача уже на проверке. Чтобы отправить новый отчёт, сначала верните её в работу.')}
+                </p>}
+              </form>}
+              {!reviewEdit && data.latest_review && <ReviewSnapshot review={data.latest_review} revision={data.terms.revision}
+                authorName={authorName} />}
+            </div>}
+
+            <div hidden={!showOverview && tab !== 'collaboration'}>
+               <Collaboration project={project} participants={participants} identity={identity} label={authorName}
+                 canAttach={writable} task={data.task} files={data.files}
+                showDetails={tab === 'collaboration'} detailsVisited={visitedTabs.has('collaboration')} {...panelChanges} />
+            </div>
+            {visitedTabs.has('context') && <div hidden={tab !== 'context'}>
+               <ContextPanel project={project} data={data} identity={identity} label={authorName}
+                 manage={Boolean(capabilities?.manage_members)} {...panelChanges} />
+            </div>}
+          </div>
         </div>}
       </div>
-      {(creating || edit) && <footer className="task-card-footer">
-        {creating && <p className="muted">{t('You can add attachments after creating the task.', 'Вложения можно добавить после создания задачи.')}</p>}
+      <footer className="task-card-footer">
+        {creating ? <p className="task-card-create-hint muted">
+          {t('You can add attachments after creating the task.', 'Вложения можно добавить после создания задачи.')}
+        </p> : <p className="task-card-hint muted">{archived ? t('Read-only', 'Только просмотр') : t('Esc to close', 'Esc — закрыть')}</p>}
         <div className="task-card-actions">
-          <button type="button" className="btn" onClick={creating ? onClose : cancelEdit} disabled={busy}>{t('Cancel', 'Отмена')}</button>
-          <button type="submit" form={formId} className="btn primary" disabled={submitDisabled}>{submitLabel}</button>
+          {creating || edit ? <Fragment key="form">
+            <Button variant="outline" onClick={() => creating ? requestDiscard(onClose) : requestDiscard(cancelEdit, undefined, 'edit')}
+              disabled={dismissBlocked}>{t('Cancel', 'Отмена')}</Button>
+            <Button type="submit" form={formId} disabled={submitDisabled}>{submitLabel}</Button>
+          </Fragment> : <Fragment key="view">
+            <Button variant="outline" onClick={() => requestDiscard(onClose)} disabled={dismissBlocked}>{t('Close', 'Закрыть')}</Button>
+             {task && writable && overview && <Button onClick={startFieldEdit} disabled={blocked}>
+              <Pencil aria-hidden="true" />{t('Edit', 'Редактировать')}
+            </Button>}
+          </Fragment>}
         </div>
-      </footer>}
-    </section>
-  </div>;
+      </footer>
+      <Dialog open={Boolean(discard)} onOpenChange={open => { if (!open) dismissDiscard(false); }}>
+        <DialogContent className="task-card-discard" overlayClassName="task-card-discard-overlay" aria-modal="true"
+          onOpenAutoFocus={event => { event.preventDefault(); keepEditing.current?.focus(); }}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            if (resumeFocus.current?.isConnected) resumeFocus.current.focus({ preventScroll: true });
+            resumeFocus.current = null;
+          }}>
+          <DialogTitle>{t('Discard changes?', 'Отказаться от изменений?')}</DialogTitle>
+          <DialogDescription>{t('Your unsaved changes will be lost.', 'Несохранённые изменения будут потеряны.')}</DialogDescription>
+          <div className="task-card-actions">
+            <Button ref={keepEditing} variant="outline" onClick={() => dismissDiscard(false)}>
+              {t('Keep editing', 'Продолжить редактирование')}
+            </Button>
+            <Button variant="destructive" onClick={() => dismissDiscard(true)}>
+              {t('Discard changes', 'Отказаться от изменений')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </SheetContent>
+  </Sheet>;
+}
+
+function CriteriaList({ criteria }: { criteria: Criterion[] }) {
+  return criteria.length ? <ol className="task-card-criteria">
+    {criteria.map(criterion => <li key={criterion.id}>{criterion.text}</li>)}
+  </ol> : <p className="muted">{t('No criteria yet.', 'Критериев пока нет.')}</p>;
 }
 
 function CurrentTerms({ terms }: { terms: Terms }) {
   return <>
     <h4>{t('Acceptance criteria', 'Критерии приёмки')}</h4>
-    {terms.criteria.length ? <ol className="task-card-criteria">
-      {terms.criteria.map(criterion => <li key={criterion.id}>{criterion.text}</li>)}
-    </ol> : <p className="muted">{t('No criteria yet.', 'Критериев пока нет.')}</p>}
+    <CriteriaList criteria={terms.criteria} />
     <div className="task-card-scope">
       <h4>{t('Out of scope', 'Вне задачи')}</h4>
       <RichText text={terms.out_of_scope} empty={t('Scope is not specified.', 'Границы не указаны.')} />

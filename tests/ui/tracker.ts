@@ -56,10 +56,10 @@ type AgentTools = {
   expectError(name: string, args: Record<string, unknown>, code: string): Promise<void>;
 };
 
-export async function asAgent(baseURL: string, agent: Agent, use: (tools: AgentTools) => Promise<void>) {
+export async function asAgent(baseURL: string, agent: Agent, use: (tools: AgentTools) => Promise<void>, credential?: string) {
   const client = new Client({ name: 'tasks-mcp-ui', version: '1.0.0' });
   const transport = new StreamableHTTPClientTransport(new URL('/mcp', baseURL), {
-    requestInit: { headers: { 'X-Agent-Id': agent.id } },
+    requestInit: { headers: credential ? { Authorization: `Bearer ${credential}` } : { 'X-Agent-Id': agent.id } },
   });
   try {
     await client.connect(transport);
@@ -84,8 +84,39 @@ export async function asAgent(baseURL: string, agent: Agent, use: (tools: AgentT
 
 export async function openBoard(page: Page, project: Project) {
   await page.goto('/');
-  await page.getByRole('combobox', { name: /текущий проект/i }).selectOption(project.id);
+  await selectProject(page, project.name);
   await expect(page.getByRole('region', { name: 'Канбан-доска' }).getByRole('heading', { name: project.name })).toBeVisible();
+}
+
+export async function openNavigation(page: Page) {
+  const toggle = page.getByRole('button', { name: 'Открыть навигацию' });
+  await expect(toggle.or(page.getByRole('button', { name: 'Текущий проект', exact: true }))).toBeVisible();
+  if (await toggle.isVisible()) {
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  }
+}
+
+export async function navigateWorkspace(page: Page, label: string) {
+  await openNavigation(page);
+  await page.getByRole('link', { name: label, exact: true }).click();
+}
+
+export async function selectProject(page: Page, name: string) {
+  await openNavigation(page);
+  await page.getByRole('button', { name: 'Текущий проект', exact: true }).click();
+  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  const close = page.getByRole('button', { name: 'Закрыть навигацию' });
+  if (await close.isVisible()) await close.click();
+}
+
+export async function expectCurrentProject(page: Page, name: string) {
+  await openNavigation(page);
+  await page.getByRole('button', { name: 'Текущий проект', exact: true }).click();
+  const item = page.getByRole('menuitemradio', { name, exact: true });
+  await expect(item).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  const close = page.getByRole('button', { name: 'Закрыть навигацию' });
+  if (await close.isVisible()) await close.click();
 }
 
 export async function openCard(page: Page, title: string) {

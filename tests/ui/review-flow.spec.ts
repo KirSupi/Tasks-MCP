@@ -64,9 +64,13 @@ test('dismissing a project dialog invalidates an outstanding board review prefli
     await route.continue();
   }, { times: 1 });
 
-  const move = page.getByRole('combobox', { name: `Переместить задачу #${task.number}` });
+  const move = page.getByRole('button', { name: `Переместить задачу #${task.number}` });
+  async function requestReview() {
+    await move.click();
+    await page.getByRole('menuitem', { name: 'На проверке', exact: true }).click();
+  }
   try {
-    await move.selectOption('review');
+    await requestReview();
     await expect(move).toBeDisabled();
     await page.getByRole('button', { name: 'Добавить проект' }).click();
     const projectDialog = page.getByRole('dialog', { name: 'Новый проект' });
@@ -81,7 +85,7 @@ test('dismissing a project dialog invalidates an outstanding board review prefli
   await expect(page.getByRole('region', { name: 'К выполнению', exact: true })
     .getByRole('button', { name: task.title })).toBeVisible();
 
-  await move.selectOption('review');
+  await requestReview();
   await expect(page.getByRole('dialog', { name: task.title })
     .getByRole('heading', { name: 'Результаты проверки' })).toBeVisible();
 });
@@ -91,7 +95,8 @@ test('moving a task with criteria to review from the board opens results directl
   const project = await createProject(request, url, 'Проверка с доски');
   const task = await createTask(request, url, project, 'Отправить сводку', { criteria: [{ text: 'Сверить итог' }] });
   await openBoard(page, project);
-  await page.getByRole('combobox', { name: `Переместить задачу #${task.number}` }).selectOption('review');
+  await page.getByRole('button', { name: `Переместить задачу #${task.number}` }).click();
+  await page.getByRole('menuitem', { name: 'На проверке', exact: true }).click();
 
   const dialog = page.getByRole('dialog', { name: task.title });
   await expect(dialog.getByRole('heading', { name: 'Результаты проверки' })).toBeFocused();

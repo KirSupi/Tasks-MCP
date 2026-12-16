@@ -2,8 +2,10 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
   gap: 16px 20px;
-  max-width: 48rem;
 }
+
+.appearance-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.appearance-selects .workspace-admin-field { grid-template-rows: 1fr auto; }
 
 .appearance-group {
   min-inline-size: 0;
@@ -44,7 +46,7 @@
   padding: 6px;
   border: 1px solid var(--control-border);
   border-radius: 8px;
-  background: var(--surface);
+  background: var(--bg);
   color: var(--ink);
   cursor: pointer;
 }
@@ -106,7 +108,7 @@
   --preview-accent: var(--accent);
   display: grid;
   grid-template-columns: 30% minmax(0, 1fr);
-  height: 48px;
+  height: 44px;
   overflow: hidden;
   border: 1px solid var(--control-border);
   border-radius: 5px;
@@ -179,10 +181,8 @@
   background: var(--preview-surface);
 }
 
-.appearance-controls .appearance-density {
-  gap: 6px;
-}
-
-.appearance-controls .appearance-density select {
-  min-height: 40px;
+@media (max-width: 390px) {
+  .appearance-preview { height: 34px; }
+  .appearance-choices[data-kind='theme'] .appearance-choice { gap: 4px; justify-content: flex-start; }
+  .appearance-choices[data-kind='theme'] .appearance-choice-label { font-size: 12px; flex-wrap: nowrap; }
 }

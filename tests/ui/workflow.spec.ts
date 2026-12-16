@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
 import { test } from './russian.js';
-import { asAgent, openCard, type Task } from './tracker.js';
+import { asAgent, expectCurrentProject, openCard, operation, type Task } from './tracker.js';
 
 type InboxEvent = { id: string; kind: string; task_id: string; ack_at: string | null; file_ids: string[] };
 type TaskDetails = { task: Task & { description: string }; files: { id: string; name: string }[] };
 
-test('browser and MCP complete one task without losing files, comments or transition history', async ({ page, baseURL }) => {
+test('browser and MCP complete one task without losing files, comments or transition history', async ({ page, request, baseURL }) => {
   const url = baseURL!;
   const suffix = randomUUID().slice(0, 8);
   const projectName = `Поставка ${suffix}`;
@@ -24,11 +24,11 @@ test('browser and MCP complete one task without losing files, comments or transi
   const projectForm = page.getByRole('dialog');
   await projectForm.getByLabel('Название проекта').fill(projectName);
   await projectForm.getByRole('button', { name: 'Создать проект' }).click();
-  const picker = page.getByRole('combobox', { name: /текущий проект/i });
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
-  const projectId = await picker.inputValue();
+  await expectCurrentProject(page, projectName);
+  const { items: projects } = await operation<{ items: { id: string; name: string }[] }>(request, url, 'projects_list', {});
+  const projectId = projects.find(project => project.name === projectName)!.id;
 
-  await page.getByRole('link', { name: 'Настройки', exact: true }).click();
+  await page.getByRole('link', { name: 'ИИ-агенты', exact: true }).click();
   await page.getByLabel('Имя агента').fill(agentName);
   await page.getByRole('button', { name: 'Создать агента' }).click();
   const agentRow = page.getByRole('listitem').filter({ hasText: agentName });
@@ -45,13 +45,18 @@ test('browser and MCP complete one task without losing files, comments or transi
   const create = page.getByRole('dialog', { name: 'Новая задача' });
   await create.getByRole('textbox', { name: 'Заголовок', exact: true }).fill(title);
   await create.getByRole('textbox', { name: 'Описание', exact: true }).fill(description);
-  await create.getByRole('combobox', { name: 'Исполнитель', exact: true }).selectOption(agentId);
+  await create.getByRole('button', { name: 'Исполнитель: Не назначен', exact: true }).click();
+  await page.getByRole('group', { name: 'ИИ-агенты' }).getByRole('button', { name: new RegExp(agentName) }).click();
   await create.getByRole('button', { name: 'Создать задачу' }).click();
   const card = page.getByRole('dialog', { name: title });
   const files = card.getByRole('region', { name: 'Файлы задачи' });
-  await files.getByLabel('Добавить файлы к задаче').setInputFiles({
+  const taskChooser = page.waitForEvent('filechooser');
+  await files.getByRole('button', { name: 'Выбрать файлы', exact: true }).press('Enter');
+  await (await taskChooser).setFiles({
     name: 'source.bin', mimeType: 'application/octet-stream', buffer: source,
   });
+  await expect(files.getByRole('status').filter({ hasText: 'Выбрано файлов: 1' })).toBeVisible();
+  await expect(files.getByRole('button', { name: 'Убрать source.bin' })).toBeVisible();
   await files.getByRole('button', { name: 'Прикрепить к задаче' }).click();
   const download = page.waitForEvent('download');
   await files.getByRole('button', { name: 'Скачать source.bin' }).click();
@@ -81,16 +86,21 @@ test('browser and MCP complete one task without losing files, comments or transi
     await mcp.call('task_move', { ...scope, expected_version: working.version, status: 'review' });
   });
 
-  await page.getByRole('button', { name: 'Обновить пространство' }).click();
+  await page.getByRole('button', { name: /Личная учётная запись/ }).click();
+  await page.getByRole('menuitem', { name: 'Обновить пространство' }).click();
   await expect(page.getByRole('region', { name: 'На проверке', exact: true }).getByRole('button', { name: title })).toBeVisible();
   const reopened = await openCard(page, title);
   await reopened.getByRole('tab', { name: 'Обсуждение и файлы' }).click();
   const discussion = reopened.getByRole('region', { name: 'Обсуждение' });
   await expect(discussion.getByText(result, { exact: true })).toBeVisible();
   await discussion.getByLabel('Комментарий', { exact: true }).fill(feedback);
-  await discussion.getByLabel('Файлы к комментарию').setInputFiles({
+  const commentChooser = page.waitForEvent('filechooser');
+  await discussion.getByRole('button', { name: 'Выбрать файлы', exact: true }).click();
+  await (await commentChooser).setFiles({
     name: 'example.bin', mimeType: 'application/octet-stream', buffer: example,
   });
+  await expect(discussion.getByRole('status').filter({ hasText: 'Выбрано файлов: 1' })).toBeVisible();
+  await expect(discussion.getByRole('button', { name: 'Убрать example.bin' })).toBeVisible();
   await discussion.getByRole('button', { name: 'Отправить комментарий' }).click();
   await expect(discussion.getByRole('button', { name: 'Скачать example.bin' })).toBeVisible();
 
@@ -119,10 +129,10 @@ test('browser and MCP complete one task without losing files, comments or transi
   const history = reopened.getByRole('region', { name: 'История и отчёты' });
   const timeline = history.getByRole('list').getByRole('listitem');
   const expectedTransitions = [
-    { label: 'Создана · К выполнению', author: /админ/i },
+    { label: 'Создана · К выполнению', author: 'Local admin' },
     { label: 'К выполнению → В работе', author: agentName },
     { label: 'В работе → На проверке', author: agentName },
-    { label: 'На проверке → Готово', author: /админ/i },
+    { label: 'На проверке → Готово', author: 'Local admin' },
   ];
   await expect(timeline).toHaveCount(expectedTransitions.length);
   for (const [index, expected] of expectedTransitions.entries()) {

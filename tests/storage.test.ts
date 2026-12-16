@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { AppError, fail, id } from '../src/core.js';
 import { openStore } from '../src/db.js';
+import { createService } from '../src/operations.js';
+import { issueKey, login, resolveAdmin, resolveAgent } from '../src/auth.js';
 
 const now = '2026-12-16T12:00:00.000Z';
 
@@ -31,6 +33,94 @@ function insertTask(db: DatabaseSync, taskId: string, projectId: string, number:
 function insertProject(db: DatabaseSync, projectId: string): void {
   db.prepare('INSERT INTO projects(id, name, created_at) VALUES (?, ?, ?)').run(projectId, 'Project', now);
 }
+
+function restoreV4Schema(db: DatabaseSync): void {
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version) <= 4) return;
+  db.exec(`
+    PRAGMA foreign_keys = OFF;
+    BEGIN IMMEDIATE;
+    DROP VIEW participant_access;
+    DROP VIEW human_project_access;
+    DROP TRIGGER legacy_project_owner;
+    DROP TRIGGER legacy_agent_owner;
+    DROP TABLE agent_connections;
+    DROP TABLE agent_profiles;
+    DROP TABLE project_people;
+    DROP TABLE project_owners;
+    CREATE TABLE legacy_principals (
+      id TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'agent')),
+      name TEXT NOT NULL,
+      ref TEXT UNIQUE CHECK (length(ref) BETWEEN 1 AND 64 AND ref NOT GLOB '*[^a-z0-9-]*'),
+      created_at TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO legacy_principals SELECT id, role, name, ref, created_at FROM principals;
+    DROP TABLE principals;
+    ALTER TABLE legacy_principals RENAME TO principals;
+    CREATE UNIQUE INDEX singleton_admin ON principals(role) WHERE role = 'admin';
+    PRAGMA user_version = 4;
+    COMMIT;
+    PRAGMA foreign_keys = ON;
+  `);
+}
+
+function restoreV3Schema(db: DatabaseSync): void {
+  restoreV4Schema(db);
+  if (db.prepare('PRAGMA user_version').get()?.user_version === 3) return;
+  db.exec(`
+    DROP INDEX tasks_by_column;
+    ALTER TABLE tasks DROP COLUMN column_id;
+    ALTER TABLE task_transitions DROP COLUMN from_column_id;
+    ALTER TABLE task_transitions DROP COLUMN to_column_id;
+    ALTER TABLE task_transitions DROP COLUMN from_column_label;
+    ALTER TABLE task_transitions DROP COLUMN to_column_label;
+    ALTER TABLE projects DROP COLUMN board_columns_json;
+    ALTER TABLE projects DROP COLUMN board_columns_version;
+    ALTER TABLE settings DROP COLUMN board_columns_json;
+    ALTER TABLE settings DROP COLUMN board_columns_version;
+    DROP TABLE custom_board_column_keys;
+    PRAGMA user_version = 3;
+  `);
+}
+
+test('upgrading v3 resolves old task and transition columns and preserves the original create replay', (t) => {
+  const path = databasePath(t);
+  const store = openStore(path);
+  const actor = { role: 'admin' as const, id: adminId(store.db) };
+  const project_id = id();
+  const input = { project_id, title: 'Keep this', request_id: id() };
+  let created;
+  try {
+    insertProject(store.db, project_id);
+    const { execute } = createService(store, () => now);
+    created = execute(actor, 'task_create', input);
+    execute(actor, 'task_move', { project_id, task_id: created.id, status: 'in_progress', expected_version: 1 });
+    store.db.prepare("UPDATE replays SET result_json = json_remove(result_json, '$.column_id')").run();
+    restoreV3Schema(store.db);
+  } finally {
+    store.close();
+  }
+  const reopened = openStore(path);
+  try {
+    const { execute } = createService(reopened, () => now);
+    const ref = { project_id, task_id: created.id };
+    const task = execute(actor, 'task_get', ref).task;
+    assert.equal(task.column_id, 'in_progress');
+    assert.equal(task.version, 2);
+    assert.equal(task.title, input.title);
+    const replay = execute(actor, 'task_create', input);
+    assert.deepEqual(replay, { ...created, column_id: 'todo' });
+    assert.equal(execute(actor, 'tasks_list', { project_id }).items.length, 1);
+    assert.deepEqual(execute(actor, 'history_list', ref).items
+      .map((row: { from_column_id: string | null; to_column_id: string }) => [row.from_column_id, row.to_column_id]),
+    [[null, 'todo'], ['todo', 'in_progress']]);
+    const board = execute(actor, 'board_get', { project_id, status: 'in_progress', column_id: 'in_progress' });
+    assert.deepEqual(board.items, [task]);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 5);
+  } finally {
+    reopened.close();
+  }
+});
 
 test('fresh stores initialize one admin and default installation settings without projects', () => {
   const store = openStore(':memory:');
@@ -66,6 +156,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
       VALUES (?, ?, ?, ?, 'status_changed', ?, ?, ?, 'Moved')
     `).run(event, project, task, admin, second, now, ackAt);
 
+    restoreV3Schema(db);
     // Reconstruct the affected v1 structures; other v1 tables are unchanged.
     db.exec(`
       DROP INDEX unique_comment_seq;
@@ -113,7 +204,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
         id: second, project_id: project, task_id: task, author: { role: 'admin', id: admin },
         body: 'Legacy comment', files: [], created_at: now, seq: 2,
       });
-      assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 5);
       assert.equal(adminId(reopened.db), admin);
       assert.deepEqual(
         { ...reopened.db.prepare('SELECT id, ack_at FROM inbox_events').get() },
@@ -138,8 +229,7 @@ test('upgrading legacy storage backfills history and preserves acknowledgments o
   }
 });
 
-test('upgrading v2 repairs a cached comment without changing an already complete replay', async (t) => {
-  const { createService } = await import('../src/operations.js');
+test('upgrading v2 repairs a cached comment without changing an already complete replay', (t) => {
   const path = databasePath(t);
   const store = openStore(path);
   const actor = { role: 'admin' as const, id: adminId(store.db) };
@@ -160,6 +250,7 @@ test('upgrading v2 repairs a cached comment without changing an already complete
     const { seq, ...legacyResponse } = second;
     assert.equal(seq, 2);
     setCached.run(JSON.stringify(legacyResponse), legacy.request_id);
+    restoreV3Schema(store.db);
     store.db.exec('PRAGMA user_version = 2');
   } finally {
     store.close();
@@ -172,9 +263,70 @@ test('upgrading v2 repairs a cached comment without changing an already complete
     assert.deepEqual(execute(actor, 'comments_list', { project_id, task_id }).items, [first, second]);
     assert.equal(reopened.db.prepare('SELECT result_json FROM replays WHERE request_id = ?')
       .get(complete.request_id)?.result_json, JSON.stringify(first, null, 2));
-    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get()?.user_version, 5);
   } finally {
     reopened.close();
+  }
+});
+
+test('upgrading v4 preserves selected grants, keys, sessions, bootstrap IDs and replay records', (t) => {
+  const path = databasePath(t);
+  const old = openStore(path);
+  const admin = { id: adminId(old.db), role: 'admin' as const };
+  const projectId = id();
+  const agent = { id: id(), role: 'agent' as const };
+  const input = { project_id: projectId, request_id: id(), title: 'Legacy task', assignee_id: agent.id };
+  let task, session, key;
+  try {
+    insertProject(old.db, projectId);
+    old.db.prepare("INSERT INTO principals (id, role, name, ref, created_at) VALUES (?, 'agent', 'Legacy agent', 'legacy', ?)")
+      .run(agent.id, now);
+    old.db.prepare("UPDATE projects SET ref = 'legacy-project' WHERE id = ?").run(projectId);
+    old.db.prepare('INSERT INTO project_memberships VALUES (?, ?)').run(agent.id, projectId);
+    const { execute } = createService(old, () => now);
+    task = execute(admin, 'task_create', input);
+    const adminKey = issueKey(old.db, admin, 'Admin key');
+    key = issueKey(old.db, agent, 'bootstrap:legacy');
+    old.db.prepare('INSERT INTO bootstrap_keys VALUES (?, ?, ?)').run(projectId, agent.id, key.id);
+    execute(admin, 'auth_set', { enabled: true, admin_key: adminKey.secret });
+    session = login(old.db, adminKey.secret);
+    restoreV4Schema(old.db);
+  } finally {
+    old.close();
+  }
+  const upgraded = openStore(path);
+  try {
+    const { execute } = createService(upgraded, () => now);
+    const actor = resolveAgent(upgraded.db, { authorization: `Bearer ${key.secret}` });
+    assert.deepEqual(actor, agent);
+    assert.deepEqual(resolveAdmin(upgraded.db, `tracker_session=${session}`), admin);
+    assert.equal(execute(actor, 'projects_list', {}).items[0].id, projectId);
+    assert.deepEqual(execute(admin, 'task_create', input), task);
+    assert.equal(execute(admin, 'project_access_get', { project_id: projectId }).owner.id, admin.id);
+    assert.equal(execute(admin, 'agent_directory', {}).items[0].grant_mode, 'selected');
+    assert.equal(upgraded.db.prepare('SELECT key_id FROM bootstrap_keys WHERE project_id = ? AND agent_id = ?')
+      .get(projectId, agent.id)?.key_id, key.id);
+    assert.deepEqual(upgraded.db.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.throws(() => upgraded.db.prepare('INSERT INTO project_people VALUES (?, ?)').run(projectId, id()), /FOREIGN KEY/);
+  } finally {
+    upgraded.close();
+  }
+});
+
+test('migration rolls back on a legacy foreign key violation', (t) => {
+  const path = databasePath(t);
+  const old = openStore(path);
+  restoreV4Schema(old.db);
+  old.db.exec('PRAGMA foreign_keys = OFF');
+  old.db.prepare('INSERT INTO project_memberships VALUES (?, ?)').run(id(), id());
+  old.close();
+  assert.throws(() => openStore(path), /Foreign key validation failed during migration/);
+  const unchanged = new DatabaseSync(path);
+  try {
+    assert.equal(unchanged.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(unchanged.prepare("SELECT name FROM sqlite_schema WHERE name = 'project_owners'").get(), undefined);
+  } finally {
+    unchanged.close();
   }
 });
 

@@ -1,4 +1,5 @@
 import { fail, id, type Context, type Handler, type Principal } from '../core.js';
+import { assertTaskAttachmentWritable } from '../authorization.js';
 import { getTask } from './shared.js';
 
 type FileRow = {
@@ -98,6 +99,7 @@ export const fileHandlers: Record<string, Handler> = {
 
   file_attach(ctx, input) {
     const task = getTask(ctx, input, true);
+    assertTaskAttachmentWritable(ctx, task);
     const file = ownFile(ctx, task.project_id, input.file_id);
     if (file.task_id === task.id && file.comment_id === null) return fileInfo(file);
     if (file.task_id !== null) fail('conflict', ['File is already attached', 'Файл уже прикреплён']);

@@ -11,14 +11,11 @@ export function getTask(ctx: Context, input: any, write?: boolean): any {
   if (!row) fail('not_found', ['Task not found', 'Задача не найдена']);
   if (write && row.archived) fail('conflict', ['Task is archived', 'Задача находится в архиве']);
 
-  const { created_by_id, author_role, archived, ...task } = row;
-  return { ...task, archived: Boolean(archived), created_by: { role: author_role, id: created_by_id } };
-}
-
-export function admin(ctx: Context): Principal {
-  const row = ctx.db.prepare("SELECT id FROM principals WHERE role = 'admin'").get();
-  if (!row) fail('storage_unavailable', ['Storage is unavailable', 'Хранилище недоступно']);
-  return { role: 'admin', id: String(row.id) };
+  const { created_by_id, author_role, archived, column_id, ...task } = row;
+  return {
+    ...task, column_id: column_id ?? task.status, archived: Boolean(archived),
+    created_by: { role: author_role, id: created_by_id },
+  };
 }
 
 export function generatedSummary(
@@ -74,6 +71,11 @@ export function canonicalJson(value: unknown): string {
 
 type SortKey = (string | number)[];
 type KeyPart = 'string' | 'number';
+
+export function cursorScope(ctx: Context, scope: string): string {
+  // The singleton administrator retains cursor compatibility with the old API.
+  return ctx.actor.role === 'admin' ? scope : `${scope}:${ctx.actor.id}`;
+}
 
 function isSortKey(value: unknown): value is SortKey {
   return Array.isArray(value) && value.length > 0

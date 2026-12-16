@@ -46,6 +46,14 @@ Switching projects does not switch agents.
   from secure storage. `X-Agent-Id` cannot override the key. Keep the key
   out of chat and logs.
 
+For a new authenticated connection, ask the human owner to create a
+dedicated agent connection with selected projects or all their projects.
+Configure its secret as `Authorization: Bearer <connection-secret>` on
+the MCP client, never as a tool argument. The first successful MCP
+initialization registers the agent. Reuse that credential on reconnect;
+there is no key exchange or client-supplied owner ID. Never use a human
+login key. Check `identity_get` and `projects_list` before doing work.
+
 Run `skills_list({})` for local skill names, versions, and summaries.
 `skill_get({"name":"start-session"})` returns this guide in `data.markdown`.
 
@@ -71,13 +79,14 @@ projects_list({})
 
 Use the matching `id` as `project_id`. If names overlap, ask the user for
 the ID. To include read-only archives, call
-`projects_list({"include_archived":true})`. Only an admin can archive or
-restore a project. MCP has no project deletion tool.
+`projects_list({"include_archived":true})`. Only the project owner or
+administrator can archive or restore a project. MCP has no project deletion tool.
 
 ### Create or rename a project on request
 
 An empty list alone is not a request to create a project. To create one,
-omit `project_id`. The new project is already accessible to you.
+omit `project_id`. Your human owner owns the new project, and you receive
+access even if your previous project list was empty.
 
 ```text
 project_create({
@@ -99,7 +108,9 @@ project_create({
 Use the returned `data.id` for work in Export. If access is revoked,
 replaying the creation request returns `not_found`.
 
-To rename an accessible active project, use its existing ID. For example,
+You can rename an accessible active project only if your human owner is
+the project owner or administrator. Membership alone is insufficient.
+Use the existing project ID. For example,
 rename the original Import project:
 
 ```text
@@ -261,7 +272,7 @@ new events.
 
 ## 6. Resume from the working copy
 
-1. Read the criteria and scope. Only an admin can edit locked terms.
+1. Read the criteria and scope. Only the project owner or administrator can edit locked terms.
    If `latest_review.terms_revision` differs from `terms.revision`,
    the previous report is out of date.
 2. Read `latest_handoff` for completed work, checks, remaining work,

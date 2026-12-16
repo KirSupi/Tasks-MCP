@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { russianStorage, test } from './russian.js';
-import { createProject, createTask, openBoard, openCard } from './tracker.js';
+import { createProject, createTask, expectCurrentProject, navigateWorkspace, openBoard, openCard, selectProject } from './tracker.js';
 
 const defaults = { theme: 'system', style: 'standard', density: 'comfortable', accent: 'vermilion' } as const;
 const customized = { theme: 'dark', style: 'minimal', density: 'compact', accent: 'blue' } as const;
@@ -13,7 +13,10 @@ async function expectAppearance(page: Page, settings: Partial<Record<keyof typeo
 }
 
 async function openAppearance(page: Page) {
-  await page.getByRole('link', { name: 'Настройки', exact: true }).click();
+  const ready = page.getByRole('link', { name: 'Настройки', exact: true })
+    .or(page.getByRole('button', { name: 'Открыть навигацию' }));
+  await expect(ready).toBeVisible();
+  await navigateWorkspace(page, 'Настройки');
   const appearance = page.getByRole('region', { name: 'Внешний вид', exact: true });
   await expect(appearance).toBeVisible();
   return appearance;
@@ -112,7 +115,7 @@ test('all four appearance choices survive reload and project switching within on
   await expect(choice(appearance, 'Стиль', 'Минимальный')).toBeChecked();
   await expect(density(appearance)).toHaveValue('compact');
   await expect(choice(appearance, 'Цвет акцента', 'Синий')).toBeChecked();
-  await page.getByRole('combobox', { name: 'Текущий проект' }).selectOption(secondProject.id);
+  await selectProject(page, secondProject.name);
   await page.getByRole('link', { name: 'Доска', exact: true }).click();
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expect(board.getByRole('heading', { name: secondProject.name })).toBeVisible();
@@ -134,13 +137,12 @@ test('reset restores the appearance defaults and keeps the selected project', as
   const appearance = await openAppearance(page);
   await customize(appearance);
   await expectAppearance(page, customized);
-  const projectPicker = page.getByRole('combobox', { name: 'Текущий проект', exact: true });
-  await expect(projectPicker).toHaveValue(project.id);
+  await expectCurrentProject(page, project.name);
 
   await appearance.getByRole('button', { name: 'Сбросить оформление', exact: true }).click();
   await expect(appearance.getByRole('status')).toHaveText('Оформление сброшено.');
   await expectAppearance(page, defaults);
-  await expect(projectPicker).toHaveValue(project.id);
+  await expectCurrentProject(page, project.name);
   await page.reload();
   await expectAppearance(page, defaults);
   await expect(choice(appearance, 'Тема', 'Системная')).toBeChecked();
@@ -230,7 +232,7 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await expect(densityControl).toHaveValue('compact');
   await expectNoHorizontalOverflow(page);
 
-  await page.getByRole('link', { name: 'Доска', exact: true }).click();
+  await navigateWorkspace(page, 'Доска');
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expectReadableAtNarrowWidth(board.getByRole('button', { name: title, exact: true }));
   await expectNoHorizontalOverflow(page);
@@ -240,4 +242,71 @@ test('dark compact minimal appearance keeps settings, board and task card readab
   await expectNoHorizontalOverflow(page);
   await dialog.getByRole('button', { name: 'Закрыть карточку' }).click();
   await expect(dialog).toBeHidden();
+
+  await openAppearance(page);
+  await densityControl.selectOption('comfortable');
+  await choice(appearance, 'Цвет акцента', 'Бирюзовый').check();
+  await expectAppearance(page, { ...customized, density: 'comfortable', accent: 'teal' });
+  await navigateWorkspace(page, 'Доска');
+  const display = board.getByRole('button', { name: 'Вид', exact: true });
+  await expect(display).toBeInViewport({ ratio: 1 });
+  await display.click();
+  const toggle = page.getByRole('menuitemcheckbox', { name: 'Показывать исполнителей' });
+  await toggle.click();
+  await display.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await board.getByRole('button', { name: 'Фильтр', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Исполнитель', exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
+
+test('secondary pages and project dialogs fit 375px in both themes', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Длинное название проекта для проверки мобильной вёрстки');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openBoard(page, project);
+
+  for (const theme of ['Тёмная', 'Светлая'] as const) {
+    const appearance = await openAppearance(page);
+    const radio = choice(appearance, 'Тема', theme);
+    await radio.press('Space');
+    await expect(radio).toBeChecked();
+    for (const destination of ['Настройки', 'Входящие', 'Проекты', 'Помощь и скиллы']) {
+      if (destination !== 'Настройки') await navigateWorkspace(page, destination);
+      const main = page.getByRole('main');
+      await expect(main.getByRole('heading', { name: destination, exact: true })).toBeVisible();
+      const { scroll, width } = await main.evaluate(element => ({ scroll: element.scrollWidth, width: element.clientWidth }));
+      expect(scroll).toBeLessThanOrEqual(width);
+      await expectNoHorizontalOverflow(page);
+      if (destination === 'Проекты') {
+        const create = main.getByRole('button', { name: 'Новый проект' });
+        await create.press('Enter');
+        const dialog = page.getByRole('dialog', { name: 'Новый проект' });
+        await expect(dialog.getByRole('textbox', { name: 'Название проекта' })).toBeFocused();
+        await expectReadableAtNarrowWidth(dialog.getByRole('heading', { name: 'Новый проект' }));
+        await page.keyboard.press('Escape');
+        await expect(create).toBeFocused();
+      }
+    }
+  }
+});
+
+test('the compact sidebar keeps static Russian labels readable at 1024px', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.goto('/');
+  await customize(await openAppearance(page));
+  for (const label of [
+    page.getByText('Личное пространство', { exact: true }),
+    page.getByRole('link', { name: 'Помощь и скиллы', exact: true }).locator('span'),
+  ]) {
+    await expect(label).toBeVisible();
+    const fits = await label.evaluate(async element => {
+      await document.fonts.ready;
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const { left, right } = element.getBoundingClientRect();
+      return Array.from(text.getClientRects()).every(rectangle => rectangle.left >= left && rectangle.right <= right);
+    });
+    expect(fits).toBe(true);
+  }
 });

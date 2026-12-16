@@ -71,6 +71,7 @@ function appProject(port: string, name: string) {
 const populatedPort = process.env.TASKS_MCP_UI_PORT ??= await unusedPort();
 const firstRunPort = process.env.TASKS_MCP_UI_FIRST_RUN_PORT ??= await unusedPort();
 const firstRunSpec = '**/first-run.spec.ts';
+const teamSpec = '**/team-recovery.spec.ts';
 
 export default defineConfig({
   testDir: import.meta.dirname,
@@ -84,7 +85,8 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: [
-    { ...appProject(populatedPort, 'chromium'), testIgnore: firstRunSpec },
+    { ...appProject(populatedPort, 'chromium'), testIgnore: [firstRunSpec, teamSpec] },
     { ...appProject(firstRunPort, 'first-run'), testMatch: firstRunSpec },
+    { name: 'team', testMatch: teamSpec, use: { trace: 'off' } },
   ],
 });

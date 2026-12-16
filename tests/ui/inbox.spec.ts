@@ -23,7 +23,10 @@ test('an agent acknowledgement remains visible in delivery history without closi
 
   await openBoard(page, project);
   const view = await inbox(page);
-  await view.getByRole('combobox', { name: 'Получатель' }).selectOption({ label: agent.name });
+  const controls = view.getByRole('group', { name: 'Управление входящими' });
+  const recipient = controls.getByRole('combobox', { name: 'Получатель' });
+  await recipient.selectOption({ label: agent.name });
+  await expect(controls.getByRole('status')).toContainText('Показано событий:');
   const event = view.getByRole('listitem').filter({ hasText: note });
   await expect(event.getByText('Не прочитано', { exact: true })).toBeVisible();
   await expect(event.getByRole('button', { name: 'Отметить прочитанным' })).toHaveCount(0);
@@ -40,7 +43,7 @@ test('an agent acknowledgement remains visible in delivery history without closi
   });
   expect(acknowledgedAt).toBeTruthy();
 
-  await view.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await controls.getByRole('button', { name: 'Обновить', exact: true }).click();
   await expect(event).toHaveCount(0);
   await view.getByRole('combobox', { name: 'Показать' }).selectOption({ label: 'Все события' });
   const acknowledgement = event.locator('span').filter({ hasText: /^Прочитано:/ });

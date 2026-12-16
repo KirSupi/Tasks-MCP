@@ -20,6 +20,9 @@ const fixtures: Record<string, InputExample> = readFixture('inputs');
 const webOnly = [
   'project_archive', 'agent_create', 'agents_list', 'agent_access_set', 'task_archive',
   'key_create', 'keys_list', 'key_revoke', 'settings_get', 'settings_update', 'auth_set',
+  'board_statuses_set',
+  'project_access_get', 'project_member_set', 'project_owner_set', 'people_list', 'person_create',
+  'agent_directory', 'agent_connection_create', 'agent_connections_list', 'agent_connection_revoke',
 ];
 
 const uuid = z.uuid();
@@ -27,8 +30,19 @@ const timestamp = z.iso.datetime();
 const positive = z.number().int().positive();
 const nonnegative = z.number().int().nonnegative();
 const text = z.string();
-const principalDto = z.strictObject({ id: uuid, role: z.enum(['admin', 'agent']) });
+const principalDto = z.strictObject({ id: uuid, role: z.enum(['admin', 'human', 'agent']) });
+const namedPrincipalDto = principalDto.extend({ name: text });
+const personDto = namedPrincipalDto.extend({ role: z.enum(['admin', 'human']) });
+const projectIdentityDto = namedPrincipalDto.extend({ owner: personDto.nullable() });
 const status = z.enum(['todo', 'in_progress', 'review', 'done']);
+const columnLabels = z.strictObject({ en: text, ru: text });
+const columnDto = z.strictObject({
+  id: text, status, name: text.nullable(), color: text, icon: text, enabled: z.boolean(),
+});
+const boardStatusesDto = z.strictObject({
+  columns: z.array(columnDto), version: text, inherited: z.boolean(),
+  defaults: z.array(columnDto.extend({ labels: columnLabels })), icons: z.array(text),
+});
 const kind = z.enum([
   'assigned', 'unassigned', 'terms_changed', 'admin_comment', 'agent_comment',
   'review_requested', 'status_changed', 'reminder_due',
@@ -36,8 +50,21 @@ const kind = z.enum([
 const projectDto = z.strictObject({ id: uuid, name: text, archived: z.boolean() });
 const activeProjectDto = projectDto.extend({ archived: z.literal(false) });
 const agentDto = z.strictObject({ id: uuid, name: text, project_ids: z.array(uuid) });
+const projectAccessDto = z.strictObject({
+  owner: personDto,
+  participants: z.array(projectIdentityDto),
+  authors: z.array(projectIdentityDto),
+  capabilities: z.strictObject({
+    manage_members: z.boolean(), manage_board: z.boolean(), rename_project: z.boolean(),
+    archive_project: z.boolean(), archive_tasks: z.boolean(), approve_tasks: z.boolean(),
+    edit_protected_terms: z.boolean(), assign_tasks: z.boolean(),
+  }),
+});
+const connectionDto = z.strictObject({
+  id: uuid, agent_id: uuid, created_at: timestamp, revoked_at: timestamp.nullable(),
+});
 const taskDto = z.strictObject({
-  id: uuid, project_id: uuid, number: positive, title: text, description: text, status,
+  id: uuid, project_id: uuid, number: positive, title: text, description: text, status, column_id: text,
   priority: z.enum(['low', 'normal', 'high']), assignee_id: uuid.nullable(), due_at: timestamp.nullable(),
   archived: z.boolean(), version: positive, created_by: principalDto, created_at: timestamp, updated_at: timestamp,
 });
@@ -106,6 +133,10 @@ const responseData = {
   projects_list: items(projectDto),
   project_create: activeProjectDto,
   project_rename: activeProjectDto,
+  board_statuses_get: boardStatusesDto,
+  board_statuses_set: boardStatusesDto.extend({
+    affected: z.array(z.strictObject({ column_id: text, status, count: positive, target_column_ids: z.array(text) })),
+  }),
   board_get: page(taskDto),
   tasks_list: page(taskDto),
   task_get: taskWithTermsDto.extend({
@@ -120,6 +151,8 @@ const responseData = {
   comments_list: page(commentDto),
   history_list: page(z.strictObject({
     ...taskRecord, from_status: status.nullable(), to_status: status, seq: positive, review: reviewDto.nullable(),
+    from_column_id: text.nullable(), to_column_id: text, from_column_label: columnLabels.nullable(),
+    to_column_label: columnLabels,
   })),
   file_upload: fileDto,
   file_attach: fileDto,
@@ -140,9 +173,20 @@ const responseData = {
     event_id: uuid, task_id: uuid, task_number: positive, kind, source_id: uuid, created_at: timestamp, summary: text,
   })),
   project_archive: projectDto,
+  project_access_get: projectAccessDto,
+  project_member_set: projectAccessDto,
+  project_owner_set: projectAccessDto,
+  people_list: items(personDto),
+  person_create: z.strictObject({ person: personDto, key: keyDto.extend({ secret: text }) }),
   agent_create: agentDto.extend({ project_ids: z.tuple([]) }),
   agents_list: items(agentDto),
+  agent_directory: items(agentDto.extend({
+    owner: personDto, grant_mode: z.enum(['selected', 'all']), selected_project_ids: z.array(uuid), enrolled: z.boolean(),
+  })),
   agent_access_set: agentDto,
+  agent_connection_create: connectionDto.extend({ secret: text }),
+  agent_connections_list: items(connectionDto),
+  agent_connection_revoke: z.strictObject({ id: uuid, revoked_at: timestamp }),
   task_archive: taskDto,
   key_create: keyDto.extend({ secret: text }),
   keys_list: items(keyDto),

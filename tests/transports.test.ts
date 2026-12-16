@@ -48,6 +48,14 @@ async function startTracker(t: TestContext) {
     return result.body.data;
   }
 
+  async function signIn(secret: string) {
+    const response = await fetch(`${base}/api/v1/session`, {
+      method: 'POST', headers: { Authorization: `Bearer ${secret}` },
+    });
+    assert.equal(response.status, 200);
+    return { Cookie: response.headers.get('set-cookie')!.split(';')[0] };
+  }
+
   async function connect(headers: Record<string, string>) {
     const client = new Client({ name: 'transport-tests', version: '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
@@ -77,8 +85,190 @@ async function startTracker(t: TestContext) {
     return { project, agent };
   }
 
-  return { base, connect, operation, web, projectWithAgent, server, store };
+  return { base, connect, operation, signIn, web, projectWithAgent, server, store };
 }
+
+async function startTeam(t: TestContext) {
+  const tracker = await startTracker(t);
+  const { operation, signIn, web } = tracker;
+  const admin = await web('identity_get');
+  assert.equal((await operation('person_create', { name: 'Alice' })).status, 409);
+  const key = await web('key_create', { owner: { id: admin.id, role: 'admin' }, name: 'Admin' });
+  await web('auth_set', { enabled: true, admin_key: key.secret });
+  const adminSession = await signIn(key.secret);
+  const alice = await web('person_create', { name: 'Alice' }, adminSession);
+  const bob = await web('person_create', { name: 'Bob' }, adminSession);
+  const aliceSession = await signIn(alice.key.secret);
+  const bobSession = await signIn(bob.key.secret);
+  return { ...tracker, adminSession, alice, bob, aliceSession, bobSession, adminKey: key.secret };
+}
+
+test('personal sessions, enrollment and current grants isolate two people and their agents', async (t) => {
+  const { base, connect, operation, web, adminSession, alice, bob, aliceSession, bobSession, adminKey } = await startTeam(t);
+  assert.equal((await web('identity_get', {}, aliceSession)).role, 'human');
+  assert.equal((await operation('auth_set', { enabled: false, admin_key: adminKey }, adminSession)).status, 409);
+
+  const create = (name: string) => ({ name, request_id: randomUUID() });
+  const pa = { project_id: (await web('project_create', create('Alice project'), aliceSession)).id };
+  const pb = { project_id: (await web('project_create', create('Bob project'), bobSession)).id };
+  const own = await web('project_access_get', pa, aliceSession);
+  assert.equal(own.owner.id, alice.person.id);
+  assert.equal(own.capabilities.manage_board, true);
+  for (const name of ['project_access_get', 'tasks_list', 'board_statuses_get', 'inbox_list']) {
+    assert.equal((await operation(name, pa, bobSession)).status, 404, name);
+  }
+  assert.equal((await operation('people_list', {}, bobSession)).status, 403);
+  assert.equal((await operation('key_revoke', { key_id: alice.key.id }, bobSession)).status, 404);
+  assert.deepEqual((await web('keys_list', {}, bobSession)).items.map(({ id }: { id: string }) => id), [bob.key.id]);
+
+  await web('project_member_set', { ...pa, person_id: bob.person.id, enabled: true }, aliceSession);
+  const privateTask = await web('task_create', { ...pb, title: 'Private', request_id: randomUUID() }, bobSession);
+  const assignment = { ...pa, title: 'Shared', request_id: randomUUID(), assignee_id: bob.person.id };
+  const task = await web('task_create', assignment, aliceSession);
+  const ref = { ...pa, task_id: task.id };
+  const event = (await web('inbox_list', pa, bobSession)).items[0];
+  assert.equal(event.kind, 'assigned');
+  assert.equal((await operation('inbox_ack', { ...pa, event_ids: [event.id] }, aliceSession)).status, 404);
+  assert.equal((await operation('inbox_list', { ...pa, recipient: event.recipient }, aliceSession)).status, 403);
+  assert.equal((await operation('task_get', { ...pa, task_id: privateTask.id }, aliceSession)).status, 404);
+  const board = await web('board_statuses_get', pa, bobSession);
+  assert.equal((await operation('board_statuses_set', { ...pa, columns: board.columns, expected_version: board.version }, bobSession)).status, 403);
+  assert.equal((await operation('project_rename', { ...pa, name: 'Overwrite' }, bobSession)).status, 403);
+  assert.equal((await operation('project_member_set', { ...pa, person_id: alice.person.id, enabled: false }, bobSession)).status, 403);
+
+  const timer = await web('reminder_set', { ...ref, request_id: randomUUID(),
+    recipient: { id: bob.person.id, role: 'human' }, text: 'Personal', due_at: '2099-01-01T00:00:00Z' }, bobSession);
+  assert.deepEqual((await web('reminders_list', ref, aliceSession)).items, []);
+  assert.equal((await operation('reminder_cancel', { ...ref, reminder_id: timer.id }, aliceSession)).status, 403);
+
+  const enrollment = await web('agent_connection_create', { name: 'Worker', project_ids: [pa.project_id] }, aliceSession);
+  const enrollmentB = await web('agent_connection_create', { name: 'Worker', project_ids: [], grant_mode: 'all' }, bobSession);
+  assert.equal((await operation('agent_connection_create', { name: 'Foreign', project_ids: [pb.project_id] }, aliceSession)).status, 404);
+  const headersA = { Authorization: `Bearer ${enrollment.secret}` };
+  const invalidInit = await fetch(`${base}/mcp`, {
+    method: 'POST', headers: { ...headersA, 'Content-Type': 'application/json', Accept: 'text/plain' },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 99, method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'Untrusted name', version: '1' } },
+    }),
+  });
+  assert.equal(invalidInit.status, 406);
+  const stillPending = await web('agent_directory', {}, aliceSession);
+  assert.equal(stillPending.items[0].enrolled, false);
+  const a = await connect(headersA);
+  const b = await connect({ Authorization: `Bearer ${enrollmentB.secret}` });
+  const aIdentity = await a.data('identity_get');
+  const bIdentity = await b.data('identity_get');
+  assert.notEqual(aIdentity.id, bIdentity.id);
+  assert.deepEqual(await (await connect(headersA)).data('identity_get'), aIdentity);
+  await assert.rejects(() => connect({ Authorization: `Bearer ${alice.key.secret}` }));
+  const spoof = await fetch(`${base}/mcp`, {
+    method: 'POST', headers: { ...headersA, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      'Mcp-Session-Id': b.transport.sessionId! },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/list' }),
+  });
+  assert.equal(spoof.status, 404);
+  const code = async (mcp: typeof a, name: string, input: Record<string, unknown>) =>
+    ((await mcp.call(name, input)).structuredContent?.error as { code: string } | undefined)?.code;
+  assert.equal(await code(b, 'project_rename', { ...pa, name: 'Overwrite' }), 'forbidden');
+  assert.equal(await code(a, 'task_get', { ...pb, task_id: privateTask.id }), 'not_found');
+  assert.equal((await operation('agent_access_set', { agent_id: bIdentity.id, project_ids: [] }, aliceSession)).status, 404);
+  const retry = { ...ref, request_id: randomUUID(), body: 'Review me' };
+  const comment = await b.data('comment_add', retry);
+  assert.deepEqual(await b.data('comment_add', retry), comment);
+
+  const archived = await web('task_archive', { ...ref, expected_version: task.version, archived: true }, aliceSession);
+  await web('project_member_set', { ...pa, person_id: bob.person.id, enabled: false }, aliceSession);
+  assert.equal((await operation('task_get', ref, bobSession)).status, 404);
+  assert.equal(await code(b, 'comment_add', retry), 'not_found');
+  const cleaned = (await web('task_get', ref, aliceSession)).task;
+  assert.equal(cleaned.assignee_id, null);
+  assert.equal(cleaned.version, archived.version + 1);
+  const restored = await web('task_archive', { ...ref, expected_version: cleaned.version, archived: false }, aliceSession);
+  assert.equal(restored.assignee_id, null);
+  assert.equal((await operation('task_get', ref, bobSession)).status, 404);
+  assert.deepEqual((await b.data('projects_list')).items.map(({ id }: { id: string }) => id), [pb.project_id]);
+  assert.equal((await web('reminders_list', ref, adminSession)).items[0].state, 'cancelled');
+  await web('key_revoke', { key_id: alice.key.id }, adminSession);
+  assert.equal((await operation('identity_get', {}, aliceSession)).status, 401);
+  await web('agent_connection_revoke', { connection_id: enrollment.id }, adminSession);
+  await assert.rejects(() => a.client.listTools());
+  await assert.rejects(() => connect(headersA));
+});
+
+test('team review and delivery reach the actual people and are deduplicated through ownership changes', async (t) => {
+  const { web, connect, operation, alice, bob, aliceSession, bobSession } = await startTeam(t);
+  const project = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const scope = { project_id: project.id };
+  await web('project_member_set', { ...scope, person_id: bob.person.id, enabled: true }, aliceSession);
+  const connection = await web('agent_connection_create', { name: 'Worker', project_ids: [], grant_mode: 'all' }, bobSession);
+  const agent = await connect({ Authorization: `Bearer ${connection.secret}` });
+  const identity = await agent.data('identity_get');
+  const createdByAgent = await agent.data('project_create', { name: 'Agent workspace', request_id: randomUUID() });
+  assert.equal((await web('project_access_get', { project_id: createdByAgent.id }, bobSession)).owner.id, bob.person.id);
+  assert.equal((await operation('project_access_get', { project_id: createdByAgent.id }, aliceSession)).status, 404);
+  const task = await web('task_create', {
+    ...scope, title: 'Check the build', request_id: randomUUID(), assignee_id: identity.id,
+    criteria: [{ text: 'Passes' }],
+  }, aliceSession);
+  const args = { ...scope, task_id: task.id };
+  const inbox = (session: Record<string, string>, extra = {}) =>
+    web('inbox_list', { ...scope, ...extra }, session).then((response) => response.items);
+
+  const participant = (await web('project_access_get', scope, aliceSession)).participants
+    .find(({ id }: { id: string }) => id === identity.id);
+  assert.equal(participant.owner.id, bob.person.id);
+  const recipient = { role: 'agent', id: identity.id };
+  const delivered = await inbox(bobSession, { recipient });
+  assert.equal(delivered[0].kind, 'assigned');
+  assert.equal((await operation('inbox_ack', { ...scope, event_ids: [delivered[0].id] }, bobSession)).status, 404);
+  assert.equal((await operation('inbox_list', { ...scope, recipient }, aliceSession)).status, 403);
+  assert.equal((await operation('task_terms_set', { ...args, expected_version: task.version, criteria: [], out_of_scope: '' }, bobSession)).status, 403);
+  assert.equal((await operation('handoff_add', {
+    ...args, request_id: randomUUID(), done: 'Done', checked: 'Checked', next_step: 'Next', remaining: 'None',
+  }, bobSession)).status, 403);
+  const comment = await agent.data('comment_add', { ...args, request_id: randomUUID(), body: 'Agent feedback' });
+  assert.equal((await inbox(bobSession))[0].source_id, comment.id);
+  assert.deepEqual(await inbox(aliceSession), []);
+
+  const upload = await web('file_upload', {
+    ...scope, request_id: randomUUID(), name: 'note.txt', mime_type: 'text/plain', data_base64: 'dGVzdA==',
+  }, aliceSession);
+  assert.equal((await operation('file_read', { ...scope, file_id: upload.id }, bobSession)).status, 404);
+  await web('file_attach', { ...args, file_id: upload.id }, aliceSession);
+  assert.equal((await web('file_read', { ...scope, file_id: upload.id }, bobSession)).data_base64, 'dGVzdA==');
+  const progress = await agent.data('task_move', { ...args, status: 'in_progress', expected_version: task.version });
+  const card = await agent.data('task_get', args);
+  const reviewed = await agent.data('task_move', { ...args, status: 'review', expected_version: progress.version,
+    results: [{ criterion_id: card.terms.criteria[0].id, outcome: 'passed', note: 'Checked' }] });
+  for (const session of [aliceSession, bobSession]) {
+    const requests = (await inbox(session)).filter(({ kind }: { kind: string }) => kind === 'review_requested');
+    assert.equal(requests.length, 1);
+  }
+  assert.equal((await operation('task_move', { ...args, status: 'done', expected_version: reviewed.version }, bobSession)).status, 403);
+  const done = await web('task_move', { ...args, status: 'done', expected_version: reviewed.version }, aliceSession);
+  assert.equal((await operation('task_update', { ...args, expected_version: done.version, patch: { title: 'Rewrite' } }, bobSession)).status, 403);
+  assert.equal((await operation('task_move', { ...args, status: 'todo', expected_version: done.version }, bobSession)).status, 403);
+  const draft = await web('file_upload', {
+    ...scope, request_id: randomUUID(), name: 'too-late.txt', mime_type: 'text/plain', data_base64: '',
+  }, bobSession);
+  assert.equal((await operation('file_attach', { ...args, file_id: draft.id }, bobSession)).status, 403);
+
+  const transferred = await web('project_owner_set', { ...scope, person_id: bob.person.id }, aliceSession);
+  assert.equal(transferred.capabilities.manage_board, false);
+  assert.ok(transferred.participants.some(({ id }: { id: string }) => id === alice.person.id));
+  assert.equal((await web('project_access_get', scope, bobSession)).capabilities.approve_tasks, true);
+  const second = await web('task_create', { ...scope, title: 'Review again', request_id: randomUUID(), assignee_id: identity.id }, bobSession);
+  const secondArgs = { ...scope, task_id: second.id };
+  const working = await agent.data('task_move', { ...secondArgs, status: 'in_progress', expected_version: second.version });
+  await agent.data('task_move', { ...secondArgs, status: 'review', expected_version: working.version, results: [] });
+  const reviews = (await inbox(bobSession)).filter(({ kind }: { kind: string }) => kind === 'review_requested');
+  assert.equal(reviews.length, 2);
+  const page = await web('tasks_list', { ...scope, limit: 1 }, bobSession);
+  assert.ok(page.next_cursor);
+  assert.equal((await operation('tasks_list', { ...scope, cursor: page.next_cursor }, aliceSession)).status, 400);
+  assert.equal((await web('tasks_list', { ...scope, cursor: page.next_cursor }, bobSession)).items[0].id, second.id);
+});
 
 async function rawStatus(url: string, method: string, headers: IncomingHttpHeaders) {
   return new Promise<number | undefined>((resolve, reject) => {
@@ -91,6 +281,182 @@ async function rawStatus(url: string, method: string, headers: IncomingHttpHeade
     req.end();
   });
 }
+
+test('Astra attachment rules keep completed work immutable to ordinary people and agents', async (t) => {
+  const { web, operation, connect, aliceSession, bobSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const created = await web('task_create', { ...project, title: 'Closed', request_id: randomUUID() }, aliceSession);
+  const task = { ...project, task_id: created.id };
+  await web('task_move', { ...task, expected_version: created.version, status: 'done' }, aliceSession);
+  const conn = await web('agent_connection_create', { name: 'Bob’s agent', project_ids: [id] }, bobSession);
+  const agent = await connect({ Authorization: `Bearer ${conn.secret}` });
+  const draft = () => ({ ...project, request_id: randomUUID(), name: 'draft.txt', mime_type: 'text/plain', data_base64: '' });
+  const file = await agent.data('file_upload', draft());
+  const humanFile = await web('file_upload', draft(), bobSession);
+  const comment = { ...task, request_id: randomUUID(), body: 'Supplement', file_ids: [file.id] };
+  const direct = await agent.call('file_attach', { ...task, file_id: file.id });
+  assert.equal(direct.isError, true);
+  const viaComment = await agent.call('comment_add', comment);
+  assert.equal(viaComment.isError, true);
+  assert.equal((await operation('comment_add', { ...comment, file_ids: [humanFile.id] }, bobSession)).status, 403);
+  await agent.data('comment_add', { ...comment, file_ids: [] });
+  const ownerFile = await web('file_upload', draft(), aliceSession);
+  const ownerComment = await web('comment_add', { ...comment, file_ids: [ownerFile.id] }, aliceSession);
+  assert.equal(ownerComment.files[0].id, ownerFile.id);
+});
+
+test('Astra inbox observers must own the agent and cannot materialize its reminders', async (t) => {
+  const { web, operation, connect, aliceSession, adminSession } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Private', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const connection = await web('agent_connection_create', { name: 'Worker', project_ids: [id] }, aliceSession);
+  const client = await connect({ Authorization: `Bearer ${connection.secret}` });
+  const recipient = { id: connection.agent_id, role: 'agent' };
+  const created = await web('task_create', { ...project, title: 'Draft', request_id: randomUUID(), assignee_id: recipient.id }, aliceSession);
+  const task = { ...project, task_id: created.id };
+  await client.data('reminder_set', { ...task, recipient, request_id: randomUUID(),
+    text: 'Private reminder', due_at: '2020-01-01T00:00:00Z' });
+  const read = { ...project, recipient };
+  const before = await web('inbox_list', read, aliceSession);
+  const adminResponse = await operation('inbox_list', read, adminSession);
+  const own = await client.data('inbox_list', project);
+  const observed = await web('inbox_list', read, aliceSession);
+  assert.deepEqual(before.items.map((item: { kind: string }) => item.kind), ['assigned']);
+  assert.equal(adminResponse.status, 403);
+  assert.deepEqual(own.items, observed.items);
+  assert.ok(own.items.some((item: { kind: string }) => item.kind === 'reminder_due'));
+});
+
+test('Astra revocation clears only the removed person and their agents, retaining former agent attribution', async (t) => {
+  const { web, connect, adminSession, aliceSession, bobSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const legacy = await web('agent_create', { name: 'Worker', request_id: randomUUID() }, adminSession);
+  await web('agent_access_set', { agent_id: legacy.id, project_ids: [id] }, adminSession);
+  const legacyCard = await web('task_create', { ...project, title: 'Legacy card', request_id: randomUUID(), assignee_id: legacy.id }, aliceSession);
+  const archive = (task: { id: string; version: number }) =>
+    web('task_archive', { ...project, task_id: task.id, expected_version: task.version, archived: true }, aliceSession);
+  const archivedLegacy = await archive(legacyCard);
+  await web('agent_access_set', { agent_id: legacy.id, project_ids: [] }, adminSession);
+  const conn = await web('agent_connection_create', { name: 'Worker', project_ids: [id] }, bobSession);
+  const agent = await connect({ Authorization: `Bearer ${conn.secret}` });
+  const authored = await agent.data('task_create', { ...project, title: 'Own card', request_id: randomUUID(), assignee_id: conn.agent_id });
+  const archivedAuthored = await archive(authored);
+  const revoke = { ...project, person_id: bob.person.id, enabled: false };
+  for (let retry = 0; retry < 2; retry++) {
+    await web('project_member_set', revoke, aliceSession);
+    const previous = (await web('task_get', { ...project, task_id: legacyCard.id }, aliceSession)).task;
+    assert.equal(previous.assignee_id, legacy.id);
+    assert.equal(previous.version, archivedLegacy.version);
+    const affected = (await web('task_get', { ...project, task_id: authored.id }, aliceSession)).task;
+    assert.equal(affected.assignee_id, null);
+    assert.equal(affected.version, archivedAuthored.version + 1);
+  }
+  const access = await web('project_access_get', project, aliceSession);
+  const former = access.authors.find((author: { id: string }) => author.id === conn.agent_id);
+  assert.deepEqual(former.owner, bob.person);
+});
+
+test('Astra archived projects allow board previews and membership revocations only', async (t) => {
+  const { web, operation, aliceSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const membership = { ...project, person_id: bob.person.id };
+  await web('project_member_set', { ...membership, enabled: true }, aliceSession);
+  await web('project_archive', { ...project, archived: true }, aliceSession);
+  const board = await web('board_statuses_get', project, aliceSession);
+  const proposal = { ...project, columns: null, expected_version: board.version };
+  await web('board_statuses_set', { ...proposal, preview: true }, aliceSession);
+  const save = await operation('board_statuses_set', proposal, aliceSession);
+  assert.equal(save.status, 409);
+  const transfer = await operation('project_owner_set', membership, aliceSession);
+  assert.equal(transfer.status, 409);
+  await web('project_member_set', { ...membership, enabled: false }, aliceSession);
+  const add = await operation('project_member_set', { ...membership, enabled: true }, aliceSession);
+  assert.equal(add.status, 409);
+  assert.equal((await web('board_statuses_get', project, aliceSession)).version, board.version);
+  await web('project_archive', { ...project, archived: false }, aliceSession);
+  await web('board_statuses_set', proposal, aliceSession);
+});
+
+test('Astra reminder recipients outside a project are indistinguishable from unknown IDs', async (t) => {
+  const { web, operation, aliceSession, alice, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Private', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const task = await web('task_create', { ...project, title: 'Draft', request_id: randomUUID() }, aliceSession);
+  const reminder = (recipient: { id: string; role: string }) => operation('reminder_set', {
+    ...project, task_id: task.id, request_id: randomUUID(), text: 'Reminder', due_at: '2099-01-01T00:00:00Z', recipient,
+  }, aliceSession);
+  const unknown = await reminder({ id: randomUUID(), role: 'human' });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(await reminder({ id: bob.person.id, role: 'human' }), unknown);
+  assert.deepEqual(await reminder({ id: bob.person.id, role: 'agent' }), unknown);
+  assert.equal((await reminder({ id: alice.person.id, role: 'agent' })).status, 400);
+});
+
+test('Astra a stale actor header prevents writing as a replacement login on a shared project', async (t) => {
+  const { web, operation, alice, bob, aliceSession, bobSession } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const payload = { ...project, title: 'Alice’s draft', request_id: randomUUID() };
+  const stale = await operation('task_create', payload, { ...bobSession, 'X-Tracker-Actor': alice.person.id });
+  assert.equal(stale.status, 401);
+  assert.equal(stale.body.error.code, 'unauthenticated');
+  assert.deepEqual((await web('tasks_list', project, aliceSession)).items, []);
+  const fresh = await web('task_create', payload, { ...bobSession, 'X-Tracker-Actor': bob.person.id });
+  assert.equal(fresh.created_by.id, bob.person.id);
+});
+
+test('changing all-project grants rejects a stale effective project list without revoking new work', async (t) => {
+  const { web, operation, alice, aliceSession, bobSession } = await startTeam(t);
+  const project = (await web('project_create', { name: 'Original', request_id: randomUUID() }, aliceSession)).id;
+  const agent = await web('agent_create', { name: 'Worker', request_id: randomUUID() }, aliceSession);
+  await web('agent_access_set', { agent_id: agent.id, project_ids: [], grant_mode: 'all' }, aliceSession);
+  const cached = (await web('agent_directory', {}, aliceSession)).items[0];
+  assert.deepEqual(cached.project_ids, [project]);
+
+  const shared = { project_id: (await web('project_create', { name: 'Newly shared', request_id: randomUUID() }, bobSession)).id };
+  await web('project_member_set', { ...shared, person_id: alice.person.id, enabled: true }, bobSession);
+  const task = await web('task_create', { ...shared, title: 'New work', assignee_id: agent.id, request_id: randomUUID() }, bobSession);
+  const ref = { ...shared, task_id: task.id };
+  await web('reminder_set', { ...ref, recipient: { id: agent.id, role: 'agent' }, request_id: randomUUID(),
+    text: 'Check new work', due_at: '2099-01-01T00:00:00Z' }, bobSession);
+
+  const change = { agent_id: agent.id, project_ids: [project], grant_mode: 'selected',
+    expected_project_ids: cached.selected_project_ids, expected_grant_mode: cached.grant_mode };
+  const stale = await operation('agent_access_set', { ...change, expected_effective_project_ids: cached.project_ids }, aliceSession);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'conflict');
+  assert.equal((await web('task_get', ref, bobSession)).task.assignee_id, agent.id);
+  assert.equal((await web('reminders_list', ref, bobSession)).items[0].state, 'scheduled');
+
+  const updated = await web('agent_access_set', { ...change, expected_effective_project_ids: [shared.project_id, project] }, aliceSession);
+  assert.deepEqual(updated.project_ids, [project]);
+  assert.equal((await web('task_get', ref, bobSession)).task.assignee_id, null);
+  assert.equal((await web('reminders_list', ref, bobSession)).items[0].state, 'cancelled');
+});
+
+test('stale logout cannot clear a replacement cookie or invalidate its session', async (t) => {
+  const { base, operation, signIn, alice, bob, bobSession } = await startTeam(t);
+  const logout = (headers: Record<string, string>) => fetch(`${base}/api/v1/session`, { method: 'DELETE', headers });
+  const stale = await logout({ ...bobSession, 'X-Tracker-Actor': alice.person.id });
+  assert.equal(stale.status, 401);
+  assert.equal((await stale.json()).error.code, 'unauthenticated');
+  assert.equal(stale.headers.get('set-cookie'), null);
+  assert.equal((await operation('identity_get', {}, bobSession)).body.data.id, bob.person.id);
+
+  const current = await logout({ ...bobSession, 'X-Tracker-Actor': bob.person.id });
+  assert.equal(current.status, 200);
+  assert.match(current.headers.get('set-cookie') ?? '', /tracker_session=;/);
+  assert.equal((await operation('identity_get', {}, bobSession)).status, 401);
+  const legacySession = await signIn(bob.key.secret);
+  assert.equal((await logout(legacySession)).status, 200);
+  assert.equal((await operation('identity_get', {}, legacySession)).status, 401);
+});
 
 test('HTTP negotiates error language while MCP always uses English', async (t) => {
   const tracker = await startTracker(t);
@@ -116,6 +482,34 @@ test('HTTP negotiates error language while MCP always uses English', async (t) =
   const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
   const response = await mcp.call('identity_get', { [field]: 1 });
   assert.equal((response.structuredContent?.error as { message: string }).message, 'Unknown field');
+});
+
+test('MCP discovers read-only project board settings and enforces membership and strict input', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const foreign = await tracker.web('project_create', { name: 'Foreign', request_id: randomUUID() });
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const { tools } = await mcp.client.listTools();
+  const get = tools.find(({ name }) => name === 'board_statuses_get');
+  assert.deepEqual(get?.inputSchema.required, ['project_id']);
+  assert.equal(get?.inputSchema.additionalProperties, false);
+  assert.ok(!tools.some(({ name }) => name === 'board_statuses_set'));
+  const code = async (name: string, args: Record<string, unknown>) =>
+    (await mcp.call(name, args)).structuredContent?.error;
+  assert.equal((await code('board_statuses_get', {}) as { code: string }).code, 'validation');
+  assert.equal((await code('board_statuses_get', { project_id: project.id, extra: 1 }) as { code: string }).code, 'validation');
+  assert.equal((await code('board_statuses_get', { project_id: foreign.id }) as { code: string }).code, 'not_found');
+  assert.equal((await code('board_statuses_set', { project_id: project.id }) as { code: string }).code, 'not_found');
+  assert.deepEqual(await mcp.data('board_statuses_get', { project_id: project.id }),
+    await tracker.web('board_statuses_get', { project_id: project.id }));
+  const global = await tracker.web('board_statuses_get');
+  const saved = await tracker.web('board_statuses_set', { columns: global.columns, expected_version: global.version });
+  assert.equal(saved.inherited, false);
+  const stale = await tracker.operation('board_statuses_set',
+    { columns: global.columns, expected_version: global.version }, { 'Accept-Language': 'ru' });
+  assert.deepEqual(stale, { status: 409, body: { error: {
+    code: 'conflict', message: 'Настройки доски уже изменены', details: { current_version: saved.version },
+  } } });
 });
 
 test('persisted inbox summaries follow the reader’s language and preserve user content', async (t) => {
@@ -160,6 +554,8 @@ test('persisted inbox summaries follow the reader’s language and preserve user
     ...en, assignment: 'Вам назначена задача', transition: 'Статус задачи: todo → in_progress',
     attachment: 'Комментарий с вложением',
   };
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
+  await mcp.data('inbox_list', projectRef);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox)).items), en);
   assert.equal((await tracker.web('task_get', taskRef, russian)).task.title, task.title);
@@ -171,7 +567,6 @@ test('persisted inbox summaries follow the reader’s language and preserve user
   setSummary.run(ru.assignment, 'assigned');
   setSummary.run(ru.transition, 'status_changed');
   setSummary.run(ru.attachment, 'admin_comment');
-  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
   assert.deepEqual(summaries((await mcp.data('changes_for_me', projectRef)).items), en);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
 });

@@ -1,19 +1,24 @@
 /* Scheme, accent, style and density are independent preferences. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fff, #151618);
-  --surface: light-dark(#fff, #1e1f22);
-  --sidebar: light-dark(#f5f4f1, #191a1c);
-  --ink: light-dark(#272624, #f0eff1);
-  --muted: light-dark(#64615b, #b4b2ba);
-  --line: light-dark(#e7e4df, #34353b);
-  --quiet: light-dark(#f7f6f4, #242529);
-  --hover: light-dark(#efede9, #2e3035);
-  --control-border: light-dark(#d7d3cd, #686a74);
-  --control-hover-border: light-dark(#bdb8af, #838590);
-  --placeholder: light-dark(#77736d, #a7a5af);
-  --pressed: light-dark(#e5e1da, #393b42);
-  --overlay: light-dark(#27262465, #08090bbd);
+  --bg: light-dark(#f7f7f4, #151616);
+  --surface: light-dark(#fffefa, #222220);
+  --sidebar: light-dark(#efefeb, #191a1a);
+  --raised: light-dark(#fffefa, #232422);
+  --ink: light-dark(#222722, #f0eeea);
+  --secondary-ink: light-dark(#484e46, #b5b3ac);
+  --muted: light-dark(#61675f, #999991);
+  --line: light-dark(#e0e0d8, #2d2e2b);
+  --quiet: light-dark(#efefeb, #191a1a);
+  --hover: light-dark(#eeede7, #272625);
+  --control-border: light-dark(#c8c9bf, #3e403a);
+  --control-hover-border: light-dark(#aaaea3, #66695e);
+  --overlay: light-dark(#252c2466, #0b101266);
+  --unread-surface: color-mix(in srgb, var(--surface) 85%, var(--accent-soft));
+  --project-ink: light-dark(#a55322, #e6ae80);
+  --project-surface: light-dark(#f5e5d6, #332a23);
+  --avatar-ink: light-dark(#634a60, #f5deef);
+  --avatar-surface: light-dark(#eadce7, #514354);
 
   --accent: light-dark(#bc3b26, #ff927f);
   --accent-dark: light-dark(#9e2d1b, #ffb19f);
@@ -25,11 +30,9 @@
   --primary: light-dark(#2c2b28, var(--accent-fill));
   --primary-hover: light-dark(#41403b, var(--accent-fill-hover));
   --primary-pressed: light-dark(#171715, var(--accent-fill-pressed));
-  --nav-active-bg: light-dark(#eae7e1, var(--accent-soft));
-  --nav-active-border: light-dark(#e3dfd8, var(--accent-border));
-  --nav-active-text: light-dark(var(--ink), var(--accent));
+  --primary-ink: #fff;
 
-  --danger: light-dark(#a32925, #ff9c96);
+  --danger: light-dark(#aa443d, #ee9a91);
   --danger-bg: light-dark(#fcf1ef, #382524);
   --danger-border: light-dark(#e1b9b5, #764744);
   --danger-hover-border: light-dark(#d09891, #aa625c);
@@ -37,11 +40,10 @@
   --warning-bg: light-dark(#fcf6eb, #322a20);
   --warning-border: light-dark(#e3ceaf, #695337);
   --success: light-dark(#286043, #92d9ad);
-  --status-neutral: light-dark(#77746e, #aaa8b2);
-  --status-progress: light-dark(#39718c, #8cbce8);
-  --status-review: light-dark(#a56820, #e9b972);
-  --status-done: light-dark(#377658, #88cea2);
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --status-neutral: var(--muted);
+  --status-progress: light-dark(#8c5a1c, #deb478);
+  --status-review: light-dark(#6951aa, #b5a7ee);
+  --status-done: light-dark(#176a56, #80ddc7);
 
   background: var(--bg);
   color: var(--ink);
@@ -61,28 +63,25 @@
 }
 
 :root[data-accent="teal"] {
-  --accent: light-dark(#08786c, #70d6c6);
+  --accent: light-dark(#176a56, #80ddc7);
   --accent-dark: light-dark(#07685e, #a5eadd);
-  --accent-soft: light-dark(#e7f5f1, #1d3533);
+  --accent-soft: light-dark(#dceee5, #203730);
   --accent-border: light-dark(#b9dfd5, #3a625c);
-  --accent-fill: light-dark(#087568, #206f65);
-  --accent-fill-hover: light-dark(#08665b, #21796d);
-  --accent-fill-pressed: light-dark(#06574e, #1a5e55);
+  --accent-fill: light-dark(#216c59, #88dec9);
+  --accent-fill-hover: light-dark(#1a5e4d, #7bd0bb);
+  --accent-fill-pressed: light-dark(#124a3b, #6ec0ac);
+  --primary-ink: light-dark(#fff, #142d26);
 }
 
 :root:is([data-accent="blue"], [data-accent="teal"], [data-style="minimal"]) {
   --primary: var(--accent-fill);
   --primary-hover: var(--accent-fill-hover);
   --primary-pressed: var(--accent-fill-pressed);
-  --nav-active-bg: var(--accent-soft);
-  --nav-active-border: var(--accent-border);
-  --nav-active-text: var(--accent);
 }
 
 /* Shared controls and shell chrome, including native select menus and dialogs. */
 button, input, select, textarea,
-.task-board .board-overdue input,
-.shell .workspace-admin .workspace-admin-check input {
+.task-board .board-overdue input {
   accent-color: var(--accent-fill);
 }
 
@@ -93,215 +92,34 @@ button, a, input, select, textarea {
 option, optgroup { background: var(--surface); color: var(--ink); }
 ::selection { background: var(--accent-soft); color: var(--accent-dark); }
 
-.btn:hover:not(:disabled), .field:hover:not(:disabled) { border-color: var(--control-hover-border); }
-.field::placeholder { color: var(--placeholder); }
-.field[aria-invalid="true"] { border-color: var(--danger); }
-.btn.danger { border-color: var(--danger-border); }
-.btn.danger:hover:not(:disabled) { background: var(--danger-bg); border-color: var(--danger-hover-border); }
-
-.btn.primary, .task-card .btn.primary {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: #fff;
-}
-
-.btn.primary:hover:not(:disabled), .task-card .btn.primary:hover:not(:disabled) {
-  border-color: var(--primary-hover);
-  background: var(--primary-hover);
-}
-
-.btn.primary:active:not(:disabled), .task-card .btn.primary:active:not(:disabled) {
-  border-color: var(--primary-pressed);
-  background: var(--primary-pressed);
-}
-
 .error { border-color: var(--danger-border); background: var(--danger-bg); }
 
-.dialog-backdrop,
-.dialog::backdrop,
-.shell .workspace-admin .workspace-admin-modal::backdrop { background: var(--overlay); }
-
-.task-card-backdrop.dialog-backdrop { background: light-dark(rgb(35 34 31 / 24%), var(--overlay)); }
-.shell-side-add:active:not(:disabled) { background: var(--pressed); }
-.shell-nav a[aria-current="page"] {
-  border-color: var(--nav-active-border);
-  background: var(--nav-active-bg);
-  color: var(--nav-active-text);
-}
-
-.shell-nav a[aria-current="page"] svg { color: var(--accent); }
-
-/* The existing logo provides the mask; the adjacent wordmark carries the name. */
-.shell-brand img { display: none; }
-.shell-brand::before {
-  content: "";
-  flex: 0 0 27px;
-  height: 27px;
-  background: var(--accent);
-  mask: url("./brand.svg") center / contain no-repeat;
-}
-
 .shell-art-lines { stroke: light-dark(#6b665e, #93919b); }
-.shell-skill[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-soft); }
 
-/* Task board and card have local palettes; keep status hues independent of the accent. */
-.task-board {
-  --board-ink: light-dark(#262421, var(--ink));
-  --board-muted: light-dark(#68645f, var(--muted));
-  --board-line: var(--line);
-  --board-hover: light-dark(#f5f4f1, var(--hover));
-  --board-focus: var(--accent);
-  --board-danger: light-dark(#a53c2b, var(--danger));
-}
-
-.task-board .board-card { background: var(--surface); }
-.task-board .board-card:is(:hover, :focus-within) { border-color: light-dark(#cdc8c0, var(--control-border)); }
-.task-board .board-views button[aria-pressed="true"] { background: var(--nav-active-bg); color: var(--nav-active-text); }
-.task-board .board-views button:active,
-.task-board .board-move select:active:not(:disabled) { background: light-dark(#ece9e5, var(--pressed)); }
-.task-board .board-column[data-drop-target="true"] { outline-color: var(--accent); }
-.task-board .board-action-error { background: light-dark(#fbf6f4, var(--danger-bg)); }
-.task-board [data-status="todo"] { --board-status: light-dark(#8a8680, var(--status-neutral)); }
-.task-board [data-status="in_progress"] { --board-status: light-dark(#427596, var(--status-progress)); }
-.task-board [data-status="review"] { --board-status: light-dark(#ac731d, var(--status-review)); }
-.task-board [data-status="done"] { --board-status: light-dark(#4b825f, var(--status-done)); }
-
-.task-card.dialog {
-  --card-ink: light-dark(#292826, var(--ink));
-  --card-muted: light-dark(#63605a, var(--muted));
-  --card-line: light-dark(#dedbd5, var(--line));
-  --card-surface: light-dark(#f7f6f3, var(--quiet));
-  --card-focus: var(--accent);
-}
-
-.task-card.dialog, .task-card .field, .task-card-disclosure-toggle, .task-card-footer { background: var(--surface); }
-.task-card .field { border-color: light-dark(var(--card-line), var(--control-border)); }
-.task-card .field:focus-visible { border-color: var(--accent); }
-.task-card .field[aria-invalid="true"] { border-color: var(--danger); }
-.task-card-field-error { color: var(--danger); }
-.task-card-status { --status-dot: var(--status-neutral); }
-.task-card-status-in_progress { --status-dot: var(--status-progress); }
-.task-card-status-review { --status-dot: var(--status-review); }
-.task-card-status-done { --status-dot: var(--status-done); }
-.task-card-tabs [aria-selected="true"],
-.shell .task-card-tabs button[aria-current="page"] { border-bottom-color: var(--accent); }
-.task-card-outcome-passed { color: light-dark(#236747, var(--success)); }
-.task-card-outcome-failed { color: light-dark(#9a3027, var(--danger)); }
-.task-card-warning { border-color: var(--warning-border); background: var(--warning-bg); color: var(--warning); }
-.task-card-feedback.error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
-
-.task-panels .task-panels-note { border-color: light-dark(#c18a3c, var(--warning-border)); color: var(--warning); }
-.task-panels > .task-panels-note { border-color: var(--line); color: var(--muted); }
-.task-panels .task-panels-pill:is([data-state="issued"], [data-state="passed"]),
-.workspace-admin .workspace-admin-status[data-tone="success"],
-.workspace-admin .workspace-admin-note { color: var(--success); }
-.task-panels .task-panels-pill[data-state="failed"] { color: light-dark(#962d31, var(--danger)); }
-.task-panels .task-panels-pill[data-state="not_checked"],
-.workspace-admin .workspace-admin-auth-tip { color: var(--warning); }
-
-.shell :is(.task-card-markdown, .shell-skill-content) a { color: var(--accent-dark); }
+.shell .shell-skill-content a { color: var(--accent-dark); }
 :is(.task-card-markdown, .shell-skill-content) hr {
   border: 0;
   border-block-start: 1px solid var(--line);
 }
 
-/* Minimal mode uses flat rows and dividers, a simpler mark, and quieter type. */
+/* Minimal mode quiets ancillary surfaces; cards stay distinct from the board. */
 :root[data-style="minimal"] {
-  font-family: system-ui, sans-serif;
   --radius: 4px;
-  --surface: light-dark(#fff, #1b1c1f);
-  --sidebar: light-dark(#f8f8f9, #17181a);
-  --quiet: light-dark(#f5f5f6, #222327);
-  --hover: light-dark(#edeef0, #2a2c31);
-  --line: light-dark(#e5e6e8, #303238);
-  --control-border: light-dark(#d0d2d6, #666874);
+  --surface: light-dark(#fffefa, #201f1e);
+  --board-card-radius: 8px;
 }
 
-:root[data-style="minimal"] .shell-sidebar { gap: 16px; }
-:root[data-style="minimal"] .shell-brand { gap: 8px; }
-:root[data-style="minimal"] .shell-brand strong { font-size: .9375rem; letter-spacing: -.015em; }
-:root[data-style="minimal"] .shell-brand::before {
-  flex-basis: 13px;
-  height: 13px;
-  margin-inline: 4px;
-  border: 1px solid var(--accent);
-  border-radius: 3px;
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
-  mask: none;
-}
-
-:root[data-style="minimal"] .shell-nav a[aria-current="page"] {
-  border-color: transparent;
-  border-inline-start-color: var(--accent);
-  background: var(--quiet);
-  color: var(--ink);
-}
-
-:root[data-style="minimal"] .shell-nav a[aria-current="page"] svg { color: var(--ink); }
-:root[data-style="minimal"] .shell-heading h1,
-:root[data-style="minimal"] .task-board .board-heading h1 {
-  font-size: 1.25rem;
-  font-weight: 650;
-  letter-spacing: -.02em;
-}
-
-:root[data-style="minimal"] :is(.shell-selector-title, .task-board .board-column-heading h2) {
-  color: var(--muted);
-  font-size: .75rem;
-  font-weight: 650;
-  letter-spacing: .015em;
-}
-
-:root[data-style="minimal"] :is(.board-task-number, .board-count, .task-card-project > span, .task-card-revision) {
+:root[data-style="minimal"] .task-card-revision {
   font-family: var(--font-mono);
 }
 
-:root[data-style="minimal"] :is(.btn, .field, .badge, .shell-nav a, .shell-side-add, .shell-project-menu-items,
+:root[data-style="minimal"] :is(.field,
 .task-card-box, .task-card-disclosure, .task-card-disclosure-toggle, .task-card-review-item,
 .workspace-admin .workspace-admin-permissions) { border-radius: var(--radius); }
 
-:root[data-style="minimal"] :is(.dialog, .shell .task-card.dialog) { border-radius: 7px; }
 :root[data-style="minimal"] .shell-first-art { width: min(100%, 156px); }
 
-:root[data-style="minimal"] .task-board .board-views {
-  gap: 4px;
-  padding: 0;
-  border: 0;
-}
-
-:root[data-style="minimal"] .task-board .board-views button[aria-pressed="true"] {
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-:root[data-style="minimal"] .task-board .board-column-heading { margin-bottom: 0; }
-:root[data-style="minimal"] .task-board .board-cards { gap: 0; }
-:root[data-style="minimal"] .task-board .board-card {
-  padding-inline: 3px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-}
-
-:root[data-style="minimal"] .task-board .board-card:is(:hover, :focus-within) {
-  border-color: var(--line);
-  background: var(--quiet);
-}
-
-:root[data-style="minimal"] .task-board .board-card :is(.board-task-title, .board-task-number) { font-weight: 550; }
-:root[data-style="minimal"] :is(.shell-connect, .shell-skill, .shell-project-item) { padding-inline: 4px; }
-:root[data-style="minimal"] .shell-connect,
-:root[data-style="minimal"] .shell-skill {
-  border-width: 0 0 1px;
-  border-radius: 0;
-}
-
-:root[data-style="minimal"] .shell-connect .shell-feature-icon { display: none; }
-:root[data-style="minimal"] .shell .task-card-tabs { background: transparent; }
-:root[data-style="minimal"] .shell .task-card-box,
+:root[data-style="minimal"] .task-card-box,
 :root[data-style="minimal"] .task-card-review-item,
 :root[data-style="minimal"] .task-panels .task-panels-form {
   border-width: 1px 0 0;
@@ -313,39 +131,33 @@ option, optgroup { background: var(--surface); color: var(--ink); }
 :root[data-density="compact"] {
   --compact-control: 28px;
   --compact-space: 8px;
+  --shell-nav-height: 30px;
+  --ui-control-height: var(--compact-control);
+  --ui-primary-height: 30px;
+  --board-card-padding-block: 7px;
+  --board-card-height: 90px;
+  --board-card-gap: 6px;
 }
 
-:root[data-density="compact"] :is(.btn, .field, .shell-nav a, .shell-first-input > *,
-.task-board .board-filters .field, .task-board .board-overdue, .task-board .board-move select,
-.task-card .btn, .task-card .field, .task-card-tabs [role="tab"], .task-card-disclosure-toggle,
+:root[data-density="compact"] :is(.field, .shell-first-input > *,
+ .task-card-disclosure-toggle,
 .task-panels .task-panels-details > summary, .task-panels .task-panels-link,
 .workspace-admin .workspace-admin-check):not(textarea) {
   min-height: var(--compact-control);
 }
 
-:root[data-density="compact"] :is(.btn, .field, .shell-nav a, .task-card .btn, .task-card .field,
-.task-card-tabs [role="tab"], .task-card-disclosure-toggle, .task-panels .task-panels-details > summary) {
+:root[data-density="compact"] :is(.field, .task-card-disclosure-toggle, .task-panels .task-panels-details > summary) {
   padding-block: 3px;
 }
 
-:root[data-density="compact"] textarea.field { min-height: 62px; }
-:root[data-density="compact"] .task-card textarea.field { min-height: 48px; }
-:root[data-density="compact"] .shell-icon-btn { width: var(--compact-control); flex-basis: var(--compact-control); }
 :root[data-density="compact"] .shell-main { padding-top: 12px; padding-bottom: 22px; }
-:root[data-density="compact"] .shell-heading { min-height: 38px; margin-bottom: 12px; padding-bottom: 8px; }
+:root[data-density="compact"] .shell-secondary { --secondary-panel-padding: 14px; }
+:root[data-density="compact"] .shell-heading { margin-bottom: 12px; padding-bottom: 8px; }
 :root[data-density="compact"] .shell-project-item { min-height: 42px; padding-block: 5px; }
-:root[data-density="compact"] :is(.stack, .task-card-form, .task-card-sidebar, .task-panels-section,
+:root[data-density="compact"] :is(.stack, .task-card-main, .task-card-form, .task-card-sidebar, .task-panels-section,
 .task-panels-form, .workspace-admin-modal) { gap: var(--compact-space); }
-:root[data-density="compact"] :is(.shell-page-stack, .task-board, .task-panels, .workspace-admin) { gap: 14px; }
-:root[data-density="compact"] :is(.shell-project-group, .task-board .board-cards) { gap: 0; }
-:root[data-density="compact"]:not([data-style="minimal"]) .task-board .board-cards { gap: 5px; }
-
-:root[data-density="compact"] .task-board .board-filters { padding-bottom: 8px; }
-:root[data-density="compact"] .task-board .board-column-heading { min-height: 24px; padding-bottom: 4px; }
-:root[data-density="compact"] .task-board .board-card { padding-block: 6px 5px; }
-:root[data-density="compact"] .task-board .board-task-facts { margin-top: 4px; }
-:root[data-density="compact"] .task-board .board-move { margin-top: 2px; }
-:root[data-density="compact"] .task-board .board-empty { min-height: 9rem; padding-block: 12px; }
+:root[data-density="compact"] :is(.shell-page-stack, .task-panels, .workspace-admin) { gap: 14px; }
+:root[data-density="compact"] .shell-project-group { gap: 5px; }
 
 :root[data-density="compact"] .task-card-header { padding-block: 10px 8px; }
 :root[data-density="compact"] .task-card-body { padding-block: 10px 12px; }
@@ -354,27 +166,14 @@ option, optgroup { background: var(--surface); color: var(--ink); }
 :root[data-density="compact"] :is(.task-card-box, .task-card-review-item, .task-panels .task-panels-form,
 .task-panels .task-panels-list > :is(.task-panels-entry, .task-panels-file, .task-panels-result),
 .task-board .board-archive-row, .workspace-admin .workspace-admin-auth,
-.workspace-admin :is(.workspace-admin-list, .workspace-admin-events) > li) {
+.workspace-admin .workspace-admin-list > li, .workspace-admin .workspace-admin-event) {
   padding-block: var(--compact-space);
 }
 
 :root[data-density="compact"] .workspace-admin .workspace-admin-card { gap: 11px; }
-:root[data-density="compact"] .workspace-admin-settings .workspace-admin-card + .workspace-admin-card { padding-top: 14px; }
 :root[data-density="compact"] .workspace-admin .workspace-admin-filters { padding-bottom: 10px; }
-:root[data-density="compact"] .workspace-admin .workspace-admin-modal,
+:root[data-density="compact"] .workspace-admin-modal,
 :root[data-density="compact"] .shell-project-dialog { padding: 14px; }
-
-@media (min-width: 701px) {
-  :root[data-density="compact"] .shell-sidebar { gap: 12px; padding-block: 13px 8px; }
-}
-
-@media (max-width: 700px) {
-  :root[data-style="minimal"] .shell-sidebar { gap: 6px 8px; }
-  :root[data-style="minimal"] .shell-nav a[aria-current="page"] {
-    border-inline-start-color: transparent;
-    border-block-end-color: var(--accent);
-  }
-}
 
 @media (pointer: coarse) {
   :root[data-density="compact"] { --compact-control: 34px; }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { messageIn, type Language, type Message } from './messages.js';
 
-export type Principal = { role: 'admin' | 'agent'; id: string };
+export type Principal = { role: 'admin' | 'human' | 'agent'; id: string };
 
 export type Context = { db: DatabaseSync; actor: Principal; now: string; language?: Language };
 

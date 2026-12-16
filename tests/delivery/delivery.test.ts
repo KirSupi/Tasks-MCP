@@ -333,3 +333,132 @@ test('Tasks MCP delivery: Compose, backup, and a real MCP client', async (t: Tes
     }
   });
 });
+
+test('disconnected feedback and consecutive handoffs survive a container restart', async (t) => {
+  type Handoff = import('../../src/contracts.js').Handoff;
+  type HandoffPage = import('../../src/contracts.js').Page<Handoff>;
+  type Feedback = import('../../src/contracts.js').Comment;
+  type Attachment = import('../../src/contracts.js').FileBlock;
+
+  const directory = await mkdtemp(join(tmpdir(), 'tasks-mcp-restart-'));
+  const run = `tasks-restart-${randomUUID().slice(0, 12)}`;
+  const source = new ComposeProject(run, await testPort(), `tasks-mcp-delivery:${run}`, directory);
+  t.after(async () => {
+    try {
+      source.close();
+    } finally {
+      try {
+        source.removeImage();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  });
+  source.validateIsolation();
+  await source.start('--build');
+
+  const admin = await web<Identity>(source, 'identity_get');
+  const profile = source.bootstrap(refs('restart'), 'Recover interrupted work');
+  const project = { project_id: profile.project_id };
+  const firstSummary = {
+    done: 'Imported the fixtures', checked: 'Verified the fixture count',
+    next_step: 'Run the importer tests', remaining: 'Importer tests and review',
+  };
+  const secondSummary = {
+    done: 'Fixed the importer', checked: 'Importer tests passed',
+    next_step: 'Review the fixture diff', remaining: 'Review',
+  };
+  const { address, first } = await withMcp(profile, async client => {
+    const task = await callTool<Task>(client, 'task_create', {
+      ...project, request_id: randomUUID(), title: 'Recover the fixture import',
+    });
+    const address = { ...project, task_id: task.id };
+    const claimed = await callTool<Task>(client, 'task_claim', { ...address, expected_version: task.version });
+    assert.equal(claimed.status, 'in_progress');
+    assert.deepEqual((await callTool<Page<InboxItem>>(client, 'inbox_list', project)).items, []);
+    const first = await callTool<Handoff>(client, 'handoff_add', {
+      ...address, ...firstSummary, request_id: randomUUID(),
+    });
+    return { address, first };
+  });
+  const second = await withMcp(profile, async client => {
+    const input = { ...address, ...secondSummary, request_id: randomUUID() };
+    const saved = await callTool<Handoff>(client, 'handoff_add', input);
+    assert.notEqual(saved.id, first.id);
+    assert.deepEqual(await callTool<Handoff>(client, 'handoff_add', input), saved);
+    return saved;
+  });
+
+  // Both MCP clients have closed. The admin posts both comments before the agent reconnects.
+  const file = await web<{ id: string }>(source, 'file_upload', {
+    ...project, request_id: randomUUID(), name: 'restart-fixture.bin',
+    mime_type: 'application/octet-stream', data_base64: bytes.toString('base64'),
+  });
+  const firstBody = 'Check the attached fixture';
+  const secondBody = 'Keep the original byte order';
+  const firstComment = await web<Feedback>(source, 'comment_add', {
+    ...address, request_id: randomUUID(), body: firstBody, file_ids: [file.id],
+  });
+  const secondComment = await web<Feedback>(source, 'comment_add', {
+    ...address, request_id: randomUUID(), body: secondBody,
+  });
+
+  source.compose(['restart', 'tracker']);
+  await source.start('--no-build');
+
+  const unread = (client: Mcp) => callTool<Page<InboxItem>>(client, 'inbox_list', project);
+  const events = await withMcp(profile, async client => {
+    const card = await callTool<{ task: Task; latest_handoff: Handoff }>(client, 'task_get', address);
+    assert.equal(card.task.status, 'in_progress');
+    assert.equal(card.task.assignee_id, profile.agent_id);
+    assert.deepEqual(card.latest_handoff, second);
+    assert.equal(card.latest_handoff.done, secondSummary.done);
+    assert.equal(card.latest_handoff.next_step, secondSummary.next_step);
+    const history = await callTool<HandoffPage>(client, 'handoffs_list', address);
+    assert.deepEqual(history, { items: [second, first], next_cursor: null });
+    for (const handoff of history.items) {
+      assert.deepEqual(handoff.author, { role: 'agent', id: profile.agent_id });
+      assert.equal(handoff.task_id, address.task_id);
+      assert(Number.isFinite(Date.parse(handoff.created_at)), 'Handoffs must have timestamps');
+    }
+    assert(Date.parse(first.created_at) <= Date.parse(second.created_at));
+
+    const { items } = await unread(client);
+    assert.equal(items.length, 2);
+    for (const [commentId, fileIds] of [[firstComment.id, [file.id]], [secondComment.id, []]] as const) {
+      const event = items.find(item => item.source_id === commentId);
+      assert(event, `Missing unread event for comment ${commentId}`);
+      assert.equal(event.kind, 'admin_comment');
+      assert.equal(event.task_id, address.task_id);
+      assert.equal(event.ack_at, null);
+      assert.deepEqual(event.file_ids, fileIds);
+    }
+
+    const comments = await callTool<Page<Feedback>>(client, 'comments_list', address);
+    const author = { role: 'admin', id: admin.id };
+    assert.deepEqual(comments.items.map(comment => ({
+      id: comment.id, author: comment.author, body: comment.body, files: comment.files.map(item => item.id),
+    })), [
+      { id: firstComment.id, author, body: firstBody, files: [file.id] },
+      { id: secondComment.id, author, body: secondBody, files: [] },
+    ]);
+    const attachment = await callTool<Attachment>(client, 'file_read', {
+      ...project, file_id: comments.items[0].files[0].id,
+    });
+    assert.equal(attachment.file.name, 'restart-fixture.bin');
+    assert.deepEqual(Buffer.from(attachment.data_base64, 'base64'), bytes);
+    assert.equal(attachment.next_offset, null);
+    return items;
+  });
+
+  await withMcp(profile, async client => {
+    assert.deepEqual((await unread(client)).items, events, 'Reading must leave both events unread');
+    await callTool(client, 'inbox_ack', { ...project, event_ids: [events[0].id] });
+    assert.deepEqual((await unread(client)).items, [events[1]]);
+    await callTool(client, 'inbox_ack', { ...project, event_ids: [events[1].id] });
+    assert.deepEqual((await unread(client)).items, []);
+    const acknowledged = await callTool<Page<InboxItem>>(client, 'inbox_list', { ...project, unread_only: false });
+    assert.deepEqual(acknowledged.items.map(event => event.id), events.map(event => event.id));
+    assert(acknowledged.items.every(event => event.ack_at && Number.isFinite(Date.parse(event.ack_at))));
+  });
+});

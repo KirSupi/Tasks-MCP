@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { test as russianTest } from './russian.js';
+import { expectCurrentProject, openNavigation } from './tracker.js';
 
 // The English check must see the empty tracker before the Russian flow creates a project.
 test.describe.configure({ mode: 'default' });
@@ -35,9 +36,11 @@ russianTest('first run creates a project and populates its board at mobile width
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/');
   const onboarding = page.getByRole('region', { name: 'Создайте первый проект' });
-  const picker = page.getByRole('combobox', { name: 'Текущий проект' });
+  const picker = page.getByRole('button', { name: 'Текущий проект' });
   await expect(onboarding).toBeVisible();
+  await openNavigation(page);
   await expect(picker).toBeDisabled();
+  await page.getByRole('button', { name: 'Закрыть навигацию' }).click();
   await expect(page.getByRole('region', { name: 'Канбан-доска' })).toHaveCount(0);
   const createProject = onboarding.getByRole('button', { name: 'Создать проект' });
   await expect(createProject).toBeDisabled();
@@ -48,7 +51,7 @@ russianTest('first run creates a project and populates its board at mobile width
   await createProject.click();
   const board = page.getByRole('region', { name: 'Канбан-доска' });
   await expect(board.getByRole('heading', { name: projectName })).toBeVisible();
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
+  await expectCurrentProject(page, projectName);
   await expect(onboarding).toHaveCount(0);
   await expect(board.getByRole('heading', { name: 'Задач пока нет' })).toBeVisible();
   await expectNoHorizontalOverflow(page);
@@ -67,7 +70,47 @@ russianTest('first run creates a project and populates its board at mobile width
   await expectNoHorizontalOverflow(page);
 
   await page.reload();
-  await expect(picker.locator('option:checked')).toHaveText(projectName);
+  await expect(page.getByRole('button', { name: 'Открыть навигацию' })).toBeVisible();
+  await expectCurrentProject(page, projectName);
   await expect(todo.getByRole('button', { name: title, exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});
+
+test('the authentication flow restores dialog focus and supports signing in by keyboard in Russian', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/#settings');
+  const name = page.getByRole('textbox', { name: 'Key name', exact: true });
+  await name.fill('Browser key');
+  await name.press('Enter');
+  const issued = page.getByRole('dialog', { name: 'Key created' });
+  const secret = issued.getByRole('textbox', { name: 'Secret key' });
+  await expect(secret).toBeFocused();
+  const key = await secret.inputValue();
+  await secret.press('Escape');
+  await expect(name).toBeFocused();
+
+  const enable = page.getByRole('button', { name: 'Enable authentication' });
+  await enable.press('Enter');
+  const confirmation = page.getByRole('dialog', { name: 'Enable authentication' });
+  const password = confirmation.getByLabel('Valid administrator key');
+  await expect(password).toBeFocused();
+  await password.press('Escape');
+  await expect(enable).toBeFocused();
+  await enable.press('Enter');
+  await password.fill(key);
+  await password.press('Enter');
+
+  await expect(page.getByRole('heading', { name: 'Sign in to Tasks MCP' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('ru');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Вход в Tasks MCP' })).toBeVisible();
+  const login = page.getByLabel('Личный ключ', { exact: true });
+  await expect(login).toBeFocused();
+  await login.fill('invalid');
+  await login.press('Enter');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await login.fill(key);
+  await login.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });

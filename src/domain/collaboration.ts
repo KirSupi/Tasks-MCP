@@ -1,6 +1,7 @@
 import { fail, id, type Context, type Handler, type Principal } from '../core.js';
+import { agentProfile, assertTaskAttachmentWritable, canManageProject, person, projectParticipant } from '../authorization.js';
 import { assertCommentDrafts, attachDraft, fileHandlers, filesForTarget } from './files.js';
-import { admin, emit, getTask, keysetPage } from './shared.js';
+import { cursorScope, emit, getTask, keysetPage } from './shared.js';
 
 export { purgeExpiredDrafts } from './files.js';
 
@@ -60,8 +61,8 @@ function nextSeq(ctx: Context, table: 'comments' | 'handoffs', taskId: string): 
 // The dispatcher also calls this before replaying a request from a previous assignee.
 export function getWritableContextTask(ctx: Context, input: { project_id: string; task_id: string }) {
   const task = getTask(ctx, input, true);
-  if (ctx.actor.role === 'agent' && ctx.actor.id !== task.assignee_id) {
-    fail('forbidden', ['Only the task assignee or an administrator can edit context', 'Изменить контекст может только исполнитель задачи или администратор']);
+  if (!canManageProject(ctx, task.project_id) && ctx.actor.id !== task.assignee_id) {
+    fail('forbidden', ['Only the task assignee or a project manager can edit context', 'Изменить контекст может только исполнитель или управляющий проектом']);
   }
   if (task.status === 'done') fail('conflict', ['Context is read-only for completed tasks', 'Контекст завершённой задачи доступен только для чтения']);
   return task;
@@ -87,6 +88,7 @@ export const handlers: Record<string, Handler> = {
     const fileIds: string[] = input.file_ids ?? [];
     const body: string = input.body;
     if (!body.trim() && fileIds.length === 0) fail('validation', ['Add text or attach a file', 'Добавьте текст или прикрепите файл']);
+    if (fileIds.length > 0) assertTaskAttachmentWritable(ctx, task);
     assertCommentDrafts(ctx, task.project_id, fileIds);
 
     const commentId = id();
@@ -97,12 +99,12 @@ export const handlers: Record<string, Handler> = {
     `).run(commentId, task.project_id, task.id, ctx.actor.id, body, ctx.now, seq);
     for (const fileId of fileIds) attachDraft(ctx, task, fileId, commentId);
 
-    const recipient: Principal | null = ctx.actor.role === 'agent'
-      ? admin(ctx)
-      : task.assignee_id ? { role: 'agent', id: task.assignee_id } : null;
+    const recipient = ctx.actor.role === 'agent'
+      ? person(ctx, agentProfile(ctx, ctx.actor.id)!.owner_id)
+      : task.assignee_id ? projectParticipant(ctx, task.project_id, task.assignee_id) : undefined;
     if (recipient) {
       const summary = [...body.trim()].slice(0, 240).join('') || undefined;
-      const kind = ctx.actor.role === 'admin' ? 'admin_comment' : 'agent_comment';
+      const kind = ctx.actor.role === 'agent' ? 'agent_comment' : 'admin_comment';
       emit(ctx, task, recipient, kind, commentId, summary, {}, fileIds);
     }
 
@@ -113,7 +115,7 @@ export const handlers: Record<string, Handler> = {
   comments_list(ctx, input) {
     const task = getTask(ctx, input);
     const result = keysetPage(
-      input, 'comments_list', ['number'],
+      input, cursorScope(ctx, 'comments_list'), ['number'],
       (previous, limit) => ctx.db.prepare(`
         ${comments}
         WHERE c.task_id = ? AND c.project_id = ? ${previous === null ? '' : 'AND c.seq > ?'}
@@ -140,7 +142,7 @@ export const handlers: Record<string, Handler> = {
   handoffs_list(ctx, input) {
     const task = getTask(ctx, input);
     const result = keysetPage(
-      input, 'handoffs_list', ['number'],
+      input, cursorScope(ctx, 'handoffs_list'), ['number'],
       (previous, limit) => ctx.db.prepare(`
         ${handoffs}
         WHERE h.task_id = ? ${previous === null ? '' : 'AND h.seq < ?'}

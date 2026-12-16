@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
-import { admin, emit, getTask, page } from '../src/domain/shared.js';
+import { emit, getTask, page } from '../src/domain/shared.js';
 
 async function tracker(t: TestContext) {
   const { openStore } = await import('../src/db.js');
@@ -75,8 +75,7 @@ test('shared task lookup checks project scope and normalizes authors and archive
 test('event emission suppresses self-actions and deduplicates system reminders', async (t) => {
   const { ctx, input } = await sharedTask(t);
   const task = getTask(ctx, input);
-  const recipient = admin({ ...ctx, actor: { id: randomUUID(), role: 'agent' } });
-  assert.deepEqual(recipient, ctx.actor);
+  const recipient = ctx.actor;
   const source = randomUUID();
   emit(ctx, task, recipient, 'status_changed', source, 'Changed');
   assert.equal(ctx.db.prepare('SELECT id FROM inbox_events').get(), undefined);

@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { GitBranch, History as HistoryIcon, MessagesSquare } from "lucide-react";
 import { api } from "./api.js";
-import type { Agent, Project } from "./api.js";
+import type { Person, Principal, Project } from "../src/contracts.js";
 import { useChangeTarget } from "./ChangeTarget.js";
-import { authorLabel, PageControls, PanelInputError, PanelTime, usePanelAction, usePanelIdentity, usePanelList, usePanelTarget, useRequestId } from "./Collaboration.js";
-import type { Principal, Scope } from "./Collaboration.js";
+import { PageControls, PanelInputError, PanelTime, usePanelAction, usePanelDraft, usePanelList, usePanelTarget, useRequestId } from "./Collaboration.js";
+import type { PanelChanges, Scope } from "./Collaboration.js";
+import { Button } from "./components/ui/button.js";
+import { Input } from "./components/ui/input.js";
 import { t } from "./i18n.js";
 import "./panels.css";
 
@@ -17,7 +20,10 @@ type Review = {
   transition_id: string; terms_revision: number; out_of_scope: string; author: Principal; created_at: string;
   results: { criterion_id: string; text: string; outcome: Outcome; note: string }[];
 };
-type Transition = { id: string; from_status: Status | null; to_status: Status; author: Principal; created_at: string; review: Review | null };
+type Transition = {
+  id: string; from_status: Status | null; to_status: Status; author: Principal; created_at: string; review: Review | null;
+  from_column_label?: { en: string; ru: string } | null; to_column_label?: { en: string; ru: string };
+};
 type Data = {
   task: { id: string; status: Status; archived: boolean; assignee_id: string | null; version: number };
   latest_handoff: Handoff | null;
@@ -25,9 +31,9 @@ type Data = {
   code_refs: CodeRef[];
   terms: { revision: number };
 };
-type Props = { project: Project; data: Data; onRefresh: () => void };
+type Props = PanelChanges & { project: Project; data: Data; identity: Person; label: Label; manage: boolean };
 type Label = (author: Principal) => string;
-type Editable = { scope: Scope; writable: boolean; label: Label; onRefresh: () => void };
+type Editable = PanelChanges & { scope: Scope; writable: boolean; label: Label };
 
 const handoffFields: { key: keyof HandoffDraft; label: [string, string]; required: boolean }[] = [
   { key: "next_step", label: ["Next step", "Следующий шаг"], required: true },
@@ -60,32 +66,15 @@ export default function ContextPanel(props: Props) {
   return <ContextContent key={`${props.project.id}/${props.data.task.id}`} {...props} />;
 }
 
-function ContextContent({ project, data, onRefresh }: Props) {
+function ContextContent({ project, data, identity, label, manage, ...changes }: Props) {
   const { task } = data;
   const scope = { project_id: project.id, task_id: task.id };
-  const identity = usePanelIdentity();
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const actor = identity.identity;
-  const isAdmin = actor?.role === "admin";
-  useEffect(() => {
-    if (!isAdmin) return;
-    let current = true;
-    api<{ items: Agent[] }>("agents_list").then(({ items }) => {
-      if (current) setAgents(items);
-    }).catch(() => { /* Author IDs still identify records when names are unavailable. */ });
-    return () => { current = false; };
-  }, [isAdmin]);
-  const label: Label = author => authorLabel(author, agents, actor);
   const readOnly = project.archived || task.archived;
-  const writable = !readOnly && task.status !== "done" && !!actor && (isAdmin || task.assignee_id === actor.id);
-  const editable = { scope, writable, label, onRefresh };
+  const writable = !readOnly && task.status !== "done" && (manage || task.assignee_id === identity.id);
+  const editable = { scope, writable, label, ...changes };
 
   return <div className="task-panels">
     {readOnly && <p className="task-panels-note">{t("Archived · read-only", "Архив · только просмотр")}</p>}
-    {!readOnly && task.status !== "done" && identity.error && <div className="row task-panels-actions">
-      <span className="error" role="alert">{identity.error}</span>
-      <button type="button" className="btn" onClick={identity.retry}>{t("Retry access check", "Повторить проверку доступа")}</button>
-    </div>}
     <Handoffs {...editable} latest={data.latest_handoff} />
     <CodeRefs {...editable} refs={data.code_refs} />
     <History scope={scope} revision={data.terms.revision} version={task.version} latest={data.latest_review} label={label} />
@@ -112,11 +101,12 @@ function HandoffDetails({ handoff, label, latest }: { handoff: Handoff; label: L
   </article>;
 }
 
-function Handoffs({ scope, writable, latest, label, onRefresh }: Editable & { latest: Handoff | null }) {
-  const action = usePanelAction();
+function Handoffs({ scope, writable, latest, label, onRefresh, onDraftChange, onPendingChange }: Editable & { latest: Handoff | null }) {
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [showHistory, setShowHistory] = useState(false);
   const [draft, setDraft] = useState<HandoffDraft>();
+  usePanelDraft(onDraftChange, "handoff", !!draft && Object.values(draft).some(Boolean));
 
   async function publish() {
     if (!draft) return;
@@ -133,26 +123,27 @@ function Handoffs({ scope, writable, latest, label, onRefresh }: Editable & { la
 
   return <section className="task-panels-section" aria-label={t("Handoffs", "Передача контекста")}>
     <div className="task-panels-heading">
-      <div><h3>{t("Handoffs", "Передача контекста")}</h3><p className="muted">{t("A summary for the next work session.", "Сводка для следующей рабочей сессии.")}</p></div>
-      {writable && !draft && <button type="button" className="btn" onClick={() => setDraft({
+      <div><h3 className="task-panels-section-title"><MessagesSquare aria-hidden="true" />{t("Handoffs", "Передача контекста")}</h3>
+        <p className="muted">{t("A summary for the next work session.", "Сводка для следующей рабочей сессии.")}</p></div>
+      {writable && !draft && <Button variant="outline" onClick={() => setDraft({
         next_step: "", done: "", checked: "", remaining: "", location_note: "",
-      })}>{t("Add handoff", "Добавить сводку")}</button>}
+      })}>{t("Add handoff", "Добавить сводку")}</Button>}
     </div>
     {latest ? <HandoffDetails handoff={latest} label={label} latest /> : <p className="task-panels-empty">{t("No handoffs yet.", "Сводок пока нет.")}</p>}
     {writable && draft && <form className="task-panels-form" onSubmit={event => { event.preventDefault(); void action.run(publish); }}>
       <h4>{t("New handoff", "Новая сводка")}</h4>
       {handoffFields.map(field => <label className="task-panels-field" key={field.key}>
         <span>{t(...field.label)}{!field.required && <small>{t(" · optional", " · необязательно")}</small>}</span>
-        <textarea className="field" rows={2} maxLength={2000} required={field.required} disabled={action.busy}
+        <textarea className="ui-input task-card-grow" rows={2} maxLength={2000} required={field.required} disabled={action.busy}
           value={draft[field.key]} onChange={event => setDraft({ ...draft, [field.key]: event.target.value })} />
       </label>)}
       {action.error && <p className="error" role="alert">{action.error}</p>}
       <div className="row task-panels-actions">
-        <button type="submit" className="btn primary"
+        <Button type="submit"
           disabled={action.busy || handoffFields.some(field => field.required && !draft[field.key].trim())}>
           {action.busy ? t("Publishing…", "Публикация…") : t("Publish handoff", "Опубликовать сводку")}
-        </button>
-        <button type="button" className="btn" disabled={action.busy} onClick={() => setDraft(undefined)}>{t("Close form", "Закрыть форму")}</button>
+        </Button>
+        <Button variant="outline" disabled={action.busy} onClick={() => setDraft(undefined)}>{t("Close form", "Закрыть форму")}</Button>
       </div>
     </form>}
     <details className="task-panels-details" onToggle={event => setShowHistory(event.currentTarget.open)}>
@@ -198,9 +189,9 @@ function CopyValue({ label, value }: { label: string; value: string }) {
     <div className="task-panels-copy">
       <label className="task-panels-field">
         <span>{label}</span>
-        <input className="field" readOnly value={value} ref={input} />
+        <Input readOnly value={value} ref={input} />
       </label>
-      <button type="button" className="btn" aria-label={t(`Copy: ${label}`, `Копировать: ${label}`)} onClick={() => void copy()}>{t("Copy", "Копировать")}</button>
+      <Button variant="outline" aria-label={t(`Copy: ${label}`, `Копировать: ${label}`)} onClick={() => void copy()}>{t("Copy", "Копировать")}</Button>
     </div>
     {status && <small className="muted" role="status">{status === "copied"
       ? t("Copied", "Скопировано")
@@ -208,10 +199,11 @@ function CopyValue({ label, value }: { label: string; value: string }) {
   </div>;
 }
 
-function CodeRefs({ scope, writable, refs, label, onRefresh }: Editable & { refs: CodeRef[] }) {
-  const action = usePanelAction();
+function CodeRefs({ scope, writable, refs, label, onRefresh, onDraftChange, onPendingChange }: Editable & { refs: CodeRef[] }) {
+  const action = usePanelAction(onPendingChange);
   const request = useRequestId();
   const [draft, setDraft] = useState<CodeDraft>();
+  usePanelDraft(onDraftChange, "code", !!draft && Object.values(draft).some(Boolean));
 
   async function add() {
     if (!draft) return;
@@ -235,9 +227,10 @@ function CodeRefs({ scope, writable, refs, label, onRefresh }: Editable & { refs
 
   return <section className="task-panels-section" aria-label={t("Git references", "Привязки к Git")}>
     <div className="task-panels-heading">
-      <div><h3>{t("Git references", "Привязки к Git")}</h3><p className="muted">{t("Local repositories and links to changes.", "Локальные репозитории и ссылки на изменения.")}</p></div>
-      {writable && !draft && <button type="button" className="btn" disabled={action.busy}
-        onClick={() => setDraft({ repo: "", branch: "", worktree: "", commit: "", change_url: "" })}>{t("Add Git reference", "Добавить привязку")}</button>}
+      <div><h3 className="task-panels-section-title"><GitBranch aria-hidden="true" />{t("Git references", "Привязки к Git")}</h3>
+        <p className="muted">{t("Local repositories and links to changes.", "Локальные репозитории и ссылки на изменения.")}</p></div>
+      {writable && !draft && <Button variant="outline" disabled={action.busy}
+        onClick={() => setDraft({ repo: "", branch: "", worktree: "", commit: "", change_url: "" })}>{t("Add Git reference", "Добавить привязку")}</Button>}
     </div>
     {refs.length ? <ul className="task-panels-list">{refs.map(ref => {
       const url = httpUrl(ref.change_url);
@@ -250,11 +243,11 @@ function CodeRefs({ scope, writable, refs, label, onRefresh }: Editable & { refs
           })}
         </div>
         {url && <a className="task-panels-link" href={url} target="_blank" rel="noopener noreferrer">{t("Open changes ↗", "Открыть изменения ↗")}</a>}
-        {writable && <button type="button" className="btn danger" disabled={action.busy}
+        {writable && <Button variant="destructive" disabled={action.busy}
           onClick={() => void action.run(async () => {
             await api("code_ref_remove", { ...scope, ref_id: ref.id });
             onRefresh();
-          })}>{t("Remove Git reference", "Удалить привязку")}</button>}
+          })}>{t("Remove Git reference", "Удалить привязку")}</Button>}
       </li>;
     })}</ul> : <p className="task-panels-empty">{t("No Git references yet. You can use a local path without a remote repository.",
       "Привязок пока нет. Можно указать локальный путь — удалённый репозиторий не нужен.")}</p>}
@@ -264,7 +257,7 @@ function CodeRefs({ scope, writable, refs, label, onRefresh }: Editable & { refs
       <div className="task-panels-fields">
         {codeFields.map(field => <label className="task-panels-field" key={field.key}>
           <span>{t(...field.label)}</span>
-          <input className="field" type={field.key === "change_url" ? "url" : "text"} required={field.key === "repo"}
+           <Input type={field.key === "change_url" ? "url" : "text"} required={field.key === "repo"}
             maxLength={field.key === "commit" ? 64 : 2048}
             placeholder={typeof field.placeholder === "string" ? field.placeholder : t(...field.placeholder)}
             value={draft[field.key]} disabled={action.busy}
@@ -278,8 +271,8 @@ function CodeRefs({ scope, writable, refs, label, onRefresh }: Editable & { refs
         </label>)}
       </div>
       <div className="row task-panels-actions">
-        <button type="submit" className="btn primary" disabled={action.busy || !draft.repo.trim()}>{action.busy ? t("Saving…", "Сохранение…") : t("Save Git reference", "Сохранить привязку")}</button>
-        <button type="button" className="btn" disabled={action.busy} onClick={() => setDraft(undefined)}>{t("Close form", "Закрыть форму")}</button>
+        <Button type="submit" disabled={action.busy || !draft.repo.trim()}>{action.busy ? t("Saving…", "Сохранение…") : t("Save Git reference", "Сохранить привязку")}</Button>
+        <Button variant="outline" disabled={action.busy} onClick={() => setDraft(undefined)}>{t("Close form", "Закрыть форму")}</Button>
       </div>
     </form>}
   </section>;
@@ -313,11 +306,14 @@ function History({ scope, revision, version, latest, label }: {
   return <section className="task-panels-section" aria-label={t("History and reports", "История и отчёты")}>
     <h3>{t("Review reports", "Отчёты о проверке")}</h3>
     {latest ? <Report review={latest} revision={revision} label={label} /> : <p className="task-panels-empty">{t("No review reports yet.", "Отчётов о проверке пока нет.")}</p>}
-    <h3>{t("Status history", "История переходов")}</h3>
+    <h3 className="task-panels-section-title"><HistoryIcon aria-hidden="true" />{t("Status history", "История переходов")}</h3>
     <ol className="task-panels-list task-panels-timeline">
       {page.items.map(transition => <li key={transition.id} className="task-panels-entry" {...targetEntry(transition.id)}>
         <div className="task-panels-entry-head">
-          <strong>{transition.from_status ? `${t(...statusLabels[transition.from_status])} →` : t("Created ·", "Создана ·")} {t(...statusLabels[transition.to_status])}</strong>
+          <strong>{transition.from_status ? `${transition.from_column_label
+            ? t(transition.from_column_label.en, transition.from_column_label.ru)
+            : t(...statusLabels[transition.from_status])} →` : t("Created ·", "Создана ·")} {transition.to_column_label
+            ? t(transition.to_column_label.en, transition.to_column_label.ru) : t(...statusLabels[transition.to_status])}</strong>
           <PanelTime date={transition.created_at} />
         </div>
         <p className="task-panels-meta">{label(transition.author)}</p>

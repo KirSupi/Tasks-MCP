@@ -1,5 +1,6 @@
 import { fail, id, type Context, type Handler, type Principal } from "../core.js";
-import { emit, generatedSummary, getTask, keysetPage } from "./shared.js";
+import { agentProfile, projectParticipant } from "../authorization.js";
+import { cursorScope, emit, generatedSummary, getTask, keysetPage } from "./shared.js";
 
 type ReminderRow = {
   id: string;
@@ -59,18 +60,15 @@ function findReminder(ctx: Context, input: any, reminderId: string): ReminderRow
   return row;
 }
 
-function checkRecipient(ctx: Context, recipient: Principal) {
-  const person = ctx.db.prepare("SELECT role FROM principals WHERE id = ?").get(recipient.id);
-  if (!person) fail("not_found", ["Recipient not found", "Получатель не найден"]);
-  if (person.role !== recipient.role) {
+function checkRecipientRole(role: Principal["role"], recipient: Principal) {
+  if (role !== recipient.role) {
     fail("validation", ["Role does not match the recipient", "Роль не соответствует получателю"], { field: "recipient" });
   }
 }
 
 function checkTimerOwner(ctx: Context, reminder: ReminderRow) {
-  if (ctx.actor.role === "agent" &&
-      (reminder.author_id !== ctx.actor.id || reminder.recipient_id !== ctx.actor.id)) {
-    fail("forbidden", ["You can only change a reminder you created for yourself", "Можно изменить только напоминание, созданное для себя"]);
+  if (ctx.actor.role !== "admin" && reminder.author_id !== ctx.actor.id) {
+    fail("forbidden", ["You can only change reminders you created", "Можно изменить только созданные вами напоминания"]);
   }
 }
 
@@ -80,15 +78,12 @@ export function assertReminderSetAccess(ctx: Context, input: any) {
   const recipient: Principal = input.recipient;
   const existing = input.reminder_id ? findReminder(ctx, input, input.reminder_id) : undefined;
   if (existing) checkTimerOwner(ctx, existing);
+  const participant = projectParticipant(ctx, task.project_id, recipient.id);
+  if (!participant) fail("not_found", ["Recipient not found in this project", "Получатель не найден в проекте"]);
+  checkRecipientRole(participant.role, recipient);
   if (ctx.actor.role === "agent" &&
       (recipient.role !== "agent" || recipient.id !== ctx.actor.id || task.assignee_id !== ctx.actor.id)) {
     fail("forbidden", ["You can only set reminders for yourself on tasks assigned to you", "Можно ставить напоминания только себе по назначенной задаче"]);
-  }
-  checkRecipient(ctx, recipient);
-  if (recipient.role === "agent" && !ctx.db.prepare(`
-    SELECT 1 FROM project_memberships WHERE agent_id = ? AND project_id = ?
-  `).get(recipient.id, task.project_id)) {
-    fail("not_found", ["Recipient not found in this project", "Получатель не найден в проекте"]);
   }
   return { task, existing };
 }
@@ -130,16 +125,20 @@ function cancelReminder(ctx: Context, input: any) {
 
 function listReminders(ctx: Context, input: any) {
   const task = getTask(ctx, input);
-  const recipient = ctx.actor.role === "agent" ? ctx.actor : null;
+  const audience = ctx.actor.role === "admin" ? "" : ctx.actor.role === "agent"
+    ? "AND r.recipient_id = ?" : "AND (r.recipient_id = ? OR r.author_id = ?)";
+  const audienceIds = ctx.actor.role === "admin" ? [] : ctx.actor.role === "agent"
+    ? [ctx.actor.id] : [ctx.actor.id, ctx.actor.id];
   const result = keysetPage(
-    { ...input, recipient }, "reminders_list", ["string", "string"],
+    { ...input, recipient: ctx.actor.role === "admin" ? null : ctx.actor },
+    cursorScope(ctx, "reminders_list"), ["string", "string"],
     (previous, limit) => ctx.db.prepare(`
       ${reminderSelect}
       WHERE r.project_id = ? AND r.task_id = ?
-        ${recipient === null ? "" : "AND r.recipient_id = ?"}
+        ${audience}
         ${previous === null ? "" : "AND (r.created_at, r.id) > (?, ?)"}
       ORDER BY r.created_at, r.id LIMIT ?
-    `).all(task.project_id, task.id, ...(recipient === null ? [] : [recipient.id]),
+    `).all(task.project_id, task.id, ...audienceIds,
       ...(previous ?? []), limit) as ReminderRow[],
     (row) => [row.created_at, row.id],
   );
@@ -147,6 +146,7 @@ function listReminders(ctx: Context, input: any) {
 }
 
 function materializeDue(ctx: Context, projectId: string, recipient: Principal) {
+  if (!projectParticipant(ctx, projectId, recipient.id)) return;
   // Reads run inside the dispatcher's write transaction, so issuance and state change commit together.
   const batchSize = 100;
   const selectDue = ctx.db.prepare(`
@@ -157,15 +157,12 @@ function materializeDue(ctx: Context, projectId: string, recipient: Principal) {
     WHERE p.id = ? AND p.archived = 0
       AND t.archived = 0 AND t.status <> 'done'
       AND r.recipient_id = ? AND r.state = 'scheduled' AND r.due_at <= ?
-      AND (? = 'admin' OR EXISTS (
-        SELECT 1 FROM project_memberships AS m WHERE m.project_id = p.id AND m.agent_id = r.recipient_id
-      ))
     ORDER BY r.due_at, r.id
     LIMIT ?
   `);
   const markIssued = ctx.db.prepare("UPDATE reminders SET state = 'issued' WHERE id = ?");
   while (true) {
-    const due = selectDue.all(projectId, recipient.id, ctx.now, recipient.role, batchSize) as
+    const due = selectDue.all(projectId, recipient.id, ctx.now, batchSize) as
       Pick<ReminderRow, "id" | "task_id" | "due_at" | "text">[];
     for (const reminder of due) {
       emit(ctx, { id: reminder.task_id, project_id: projectId }, recipient, "reminder_due",
@@ -178,9 +175,9 @@ function materializeDue(ctx: Context, projectId: string, recipient: Principal) {
 
 function eventPage(ctx: Context, input: any, recipient: Principal, unreadOnly: boolean, scope: string) {
   return keysetPage(
-    { ...input, recipient, unread_only: unreadOnly }, scope, ["string", "string"],
+    { ...input, recipient, unread_only: unreadOnly }, cursorScope(ctx, scope), ["string", "string"],
     (previous, limit) => {
-      materializeDue(ctx, input.project_id, recipient);
+      if (recipient.id === ctx.actor.id) materializeDue(ctx, input.project_id, recipient);
       return ctx.db.prepare(`
         SELECT e.*, t.number AS task_number, c.body AS comment_body
         FROM inbox_events AS e
@@ -209,10 +206,14 @@ function eventSummary(ctx: Context, row: EventRow, details = JSON.parse(row.deta
 
 function listInbox(ctx: Context, input: any) {
   const recipient: Principal = input.recipient ?? ctx.actor;
-  if (ctx.actor.role !== "admin" && recipient.id !== ctx.actor.id) {
-    fail("forbidden", ["You can only read your own inbox", "Можно читать только свои входящие"]);
+  if (recipient.id !== ctx.actor.id) {
+    const agent = recipient.role === "agent" ? agentProfile(ctx, recipient.id) : undefined;
+    if (agent?.owner_id !== ctx.actor.id) {
+      fail("forbidden", ["You can only read your inbox or your agent’s delivery history", "Можно читать свои входящие и историю доставки своего агента"]);
+    }
+  } else {
+    checkRecipientRole(ctx.actor.role, recipient);
   }
-  if (input.recipient) checkRecipient(ctx, recipient);
   const result = eventPage(ctx, input, recipient, input.unread_only ?? true, "inbox_list");
   return {
     ...result,

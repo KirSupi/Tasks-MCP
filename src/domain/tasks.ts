@@ -1,28 +1,36 @@
 import type {
-  Criterion, ReviewResult, ReviewSnapshot, Task, TaskPriority as Priority, TaskStatus as Status, TaskTerms as Terms, Transition,
+  BoardColumn, Criterion, ReviewResult, ReviewSnapshot, Task, TaskPriority as Priority, TaskStatus as Status,
+  TaskTerms as Terms, Transition,
 } from '../contracts.js';
+import { agentProfile, canManageProject, person, projectOwner, projectParticipant } from '../authorization.js';
 import { fail, id, type Context, type Handler, type Principal } from '../core.js';
+import { columnForId, columnLabels, moveColumn, projectColumns } from './board-statuses.js';
 import { taskExtras } from './collaboration.js';
-import { admin, emit, getTask, keysetPage } from './shared.js';
+import { cursorScope, emit, getTask, keysetPage } from './shared.js';
 
-type TaskRow = Omit<Task, 'archived' | 'created_by'> & {
+type TaskRow = Omit<Task, 'archived' | 'created_by' | 'column_id'> & {
   archived: number;
+  column_id: string | null;
   created_by_id: string;
   created_by_role: Principal['role'];
 };
 
 type CriterionInput = { id?: string; text: string };
 type ReviewInput = Omit<ReviewResult, 'text'>;
-type TransitionRow = Omit<Transition, 'author' | 'review'> & {
+type TransitionRow = Omit<Transition, 'author' | 'review' | 'to_column_id' | 'from_column_label' | 'to_column_label'> & {
   author_id: string;
   author_role: Principal['role'];
   review_json: string | null;
+  to_column_id: string | null;
+  from_column_label: string | null;
+  to_column_label: string | null;
 };
 
 type TaskFilters = {
   project_id: string;
   archived?: boolean;
   status?: Status;
+  column_id?: string;
   assignee_id?: string | null;
   overdue?: boolean;
   search?: string;
@@ -36,13 +44,13 @@ const priorityRank = `CASE t.priority ${Object.entries(priorityOrder)
 const taskQueryDatabases = new WeakSet<Context['db']>();
 const agentMoves: Record<Status, readonly Status[]> = {
   todo: ['in_progress'],
-  in_progress: ['review'],
-  review: ['in_progress'],
+  in_progress: ['in_progress', 'review'],
+  review: ['in_progress', 'review'],
   done: [],
 };
 
-function asTask({ archived, created_by_id, created_by_role, ...row }: TaskRow): Task {
-  return { ...row, archived: !!archived, created_by: { id: created_by_id, role: created_by_role } };
+function asTask({ archived, created_by_id, created_by_role, column_id, ...row }: TaskRow): Task {
+  return { ...row, column_id: column_id ?? row.status, archived: !!archived, created_by: { id: created_by_id, role: created_by_role } };
 }
 
 function registerTaskQueryFunctions(db: Context['db']): void {
@@ -56,14 +64,19 @@ function registerTaskQueryFunctions(db: Context['db']): void {
 }
 
 function taskList(ctx: Context, input: TaskFilters, board: boolean) {
-  if (!board && input.archived && ctx.actor.role !== 'admin') {
-    fail('forbidden', ['Only an administrator can list archived tasks', 'Список архивных задач доступен только администратору']);
+  if (!board && input.archived && !canManageProject(ctx, input.project_id)) {
+    fail('forbidden', ['Only a project manager can list archived tasks', 'Список архивных задач доступен только управляющим проектом']);
   }
   const conditions = ['t.project_id = ?', 't.archived = ?'];
   const params: (string | number | null)[] = [input.project_id, Number(!board && !!input.archived)];
   if (input.status !== undefined) {
     conditions.push('t.status = ?');
     params.push(input.status);
+  }
+  if (input.column_id !== undefined) {
+    columnForId(projectColumns(ctx, input.project_id), input.column_id, input.status);
+    conditions.push('COALESCE(t.column_id, t.status) = ?');
+    params.push(input.column_id);
   }
   if (input.assignee_id !== undefined) {
     conditions.push('t.assignee_id IS ?');
@@ -84,7 +97,7 @@ function taskList(ctx: Context, input: TaskFilters, board: boolean) {
   const ordering = board ? `${priorityRank}, t.number` : 't.number';
   const after = board ? `(${ordering}) > (?, ?)` : 't.number > ?';
   const result = keysetPage(
-    input, board ? 'board_get' : 'tasks_list', board ? ['number', 'number'] : ['number'],
+    input, cursorScope(ctx, board ? 'board_get' : 'tasks_list'), board ? ['number', 'number'] : ['number'],
     (previous, limit) => ctx.db.prepare(`
       WITH selected AS MATERIALIZED (
         SELECT t.id FROM tasks AS t
@@ -113,15 +126,8 @@ function requireEditor(ctx: Context, task: Task): void {
   }
 }
 
-function isMember(ctx: Context, projectId: string, agentId: string): boolean {
-  return !!ctx.db.prepare(`
-    SELECT 1 FROM project_memberships AS m JOIN principals AS p ON p.id = m.agent_id
-    WHERE m.project_id = ? AND m.agent_id = ? AND p.role = 'agent'
-  `).get(projectId, agentId);
-}
-
 function checkAssignee(ctx: Context, projectId: string, assigneeId: string | null): void {
-  if (assigneeId !== null && !isMember(ctx, projectId, assigneeId)) {
+  if (assigneeId !== null && !projectParticipant(ctx, projectId, assigneeId)) {
     fail('validation', ['The assignee must be a project member', 'Исполнитель должен быть участником проекта'], { field: 'assignee_id' });
   }
 }
@@ -136,12 +142,10 @@ function utcDeadline(dueAt: string | null): string | null {
 function assignmentEvents(ctx: Context, task: Task, previousId: string | null): void {
   if (previousId === task.assignee_id) return;
   const source = id();
-  if (previousId !== null && isMember(ctx, task.project_id, previousId)) {
-    emit(ctx, task, { role: 'agent', id: previousId }, 'unassigned', source);
-  }
-  if (task.assignee_id !== null) {
-    emit(ctx, task, { role: 'agent', id: task.assignee_id }, 'assigned', source);
-  }
+  const previous = previousId === null ? undefined : projectParticipant(ctx, task.project_id, previousId);
+  const assignee = task.assignee_id === null ? undefined : projectParticipant(ctx, task.project_id, task.assignee_id);
+  if (previous) emit(ctx, task, previous, 'unassigned', source);
+  if (assignee) emit(ctx, task, assignee, 'assigned', source);
 }
 
 function currentTerms(ctx: Context, taskId: string): Terms {
@@ -187,14 +191,19 @@ function reviewSnapshot(ctx: Context, taskId: string, transitionId: string, resu
 }
 
 function appendTransition(
-  ctx: Context, taskId: string, from: Status | null, to: Status, results?: ReviewInput[],
+  ctx: Context, taskId: string, from: BoardColumn | null, to: BoardColumn, results?: ReviewInput[],
 ): string {
   const transitionId = id();
-  const review = to === 'review' ? reviewSnapshot(ctx, taskId, transitionId, results) : null;
+  const review = to.status === 'review' && from?.status !== 'review' ? reviewSnapshot(ctx, taskId, transitionId, results) : null;
   ctx.db.prepare(`
-    INSERT INTO task_transitions(id, task_id, from_status, to_status, author_id, created_at, seq, review_json)
-    VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM task_transitions WHERE task_id = ?), ?)
-  `).run(transitionId, taskId, from, to, ctx.actor.id, ctx.now, taskId, review && JSON.stringify(review));
+    INSERT INTO task_transitions (
+      id, task_id, from_status, to_status, author_id, created_at, seq, review_json,
+      from_column_id, to_column_id, from_column_label, to_column_label
+    )
+    VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM task_transitions WHERE task_id = ?), ?, ?, ?, ?, ?)
+  `).run(transitionId, taskId, from?.status ?? null, to.status, ctx.actor.id, ctx.now, taskId,
+    review && JSON.stringify(review), from?.id ?? null, to.id,
+    from && JSON.stringify(columnLabels(from.id, from.name)), JSON.stringify(columnLabels(to.id, to.name)));
   return transitionId;
 }
 
@@ -209,20 +218,21 @@ const taskCreate: Handler = (ctx, input) => {
   }
   checkAssignee(ctx, input.project_id, assignee);
   const taskId = id();
+  const column = moveColumn(projectColumns(ctx, input.project_id), 'todo');
   ctx.db.prepare(`
     INSERT INTO tasks(id, project_id, number, title, description, priority, assignee_id, due_at,
-      created_by_id, created_at, updated_at)
+      created_by_id, created_at, updated_at, column_id)
     VALUES (?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = ?),
-      ?, ?, ?, ?, ?, ?, ?, ?)
+      ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(taskId, input.project_id, input.project_id, input.title, input.description ?? '',
-    input.priority ?? 'normal', assignee, utcDeadline(input.due_at ?? null), ctx.actor.id, ctx.now, ctx.now);
+     input.priority ?? 'normal', assignee, utcDeadline(input.due_at ?? null), ctx.actor.id, ctx.now, ctx.now, column.id);
   insertTerms(ctx, taskId, {
     revision: 1,
     criteria: (input.criteria ?? []).map(({ text }: CriterionInput) => ({ id: id(), text })),
     out_of_scope: input.out_of_scope ?? '',
-    locked_by_admin: ctx.actor.role === 'admin' && (input.criteria !== undefined || input.out_of_scope !== undefined),
+    locked_by_admin: canManageProject(ctx, input.project_id) && (input.criteria !== undefined || input.out_of_scope !== undefined),
   });
-  appendTransition(ctx, taskId, null, 'todo');
+  appendTransition(ctx, taskId, null, column);
   const task: Task = getTask(ctx, { project_id: input.project_id, task_id: taskId });
   assignmentEvents(ctx, task, null);
   return task;
@@ -232,8 +242,9 @@ const taskUpdate: Handler = (ctx, input) => {
   const task: Task = getTask(ctx, input, true);
   requireEditor(ctx, task);
   const patch = input.patch;
-  if (ctx.actor.role === 'agent' && (task.status === 'done' || patch.assignee_id !== undefined)) {
-    fail('forbidden', ['Only an administrator can change the assignee or edit a completed task', 'Только администратор может менять исполнителя или редактировать завершённую задачу']);
+  if ((task.status === 'done' && !canManageProject(ctx, task.project_id)) ||
+      (ctx.actor.role === 'agent' && patch.assignee_id !== undefined)) {
+    fail('forbidden', ['You cannot reassign or edit this task', 'Вы не можете переназначить или изменить эту задачу']);
   }
   checkVersion(task, input.expected_version);
   const title = patch.title ?? task.title;
@@ -257,17 +268,19 @@ const taskUpdate: Handler = (ctx, input) => {
 
 const taskClaim: Handler = (ctx, input) => {
   const task: Task = getTask(ctx, input, true);
-  if (ctx.actor.role !== 'agent') fail('forbidden', ['Only an agent can claim a task', 'Взять задачу на себя может только агент']);
+  if (ctx.actor.role === 'admin') fail('forbidden', ['Use task assignment for the administrator', 'Для администратора используйте назначение задачи']);
   if (task.version !== input.expected_version || task.assignee_id !== null || task.status !== 'todo') {
     fail('conflict', ['Task is no longer available to claim', 'Задача больше не доступна для взятия в работу'], {
       current_version: task.version, assignee_id: task.assignee_id,
     });
   }
+  const columns = projectColumns(ctx, task.project_id);
+  const target = moveColumn(columns, 'in_progress');
   ctx.db.prepare(`
-    UPDATE tasks SET assignee_id = ?, status = 'in_progress', version = version + 1, updated_at = ?
+    UPDATE tasks SET assignee_id = ?, status = 'in_progress', column_id = ?, version = version + 1, updated_at = ?
     WHERE id = ?
-  `).run(ctx.actor.id, ctx.now, task.id);
-  appendTransition(ctx, task.id, 'todo', 'in_progress');
+  `).run(ctx.actor.id, target.id, ctx.now, task.id);
+  appendTransition(ctx, task.id, columnForId(columns, task.column_id), target);
   return getTask(ctx, input);
 };
 
@@ -276,40 +289,50 @@ const taskMove: Handler = (ctx, input) => {
   requireEditor(ctx, task);
   checkVersion(task, input.expected_version);
   const status: Status = input.status;
-  if (status !== 'review' && input.results !== undefined) {
+  if (!canManageProject(ctx, task.project_id) && (task.status === 'done' || status === 'done')) {
+    fail('forbidden', ['Only a project manager can approve or reopen a task', 'Принять или переоткрыть задачу может только управляющий проектом']);
+  }
+  const columns = projectColumns(ctx, task.project_id);
+  const target = moveColumn(columns, status, input.column_id);
+  if (target.id === task.column_id) return task;
+  const entersReview = status === 'review' && task.status !== 'review';
+  if (!entersReview && input.results !== undefined) {
     fail('validation', ['Results are only allowed when submitting for review', 'Результаты допустимы только при передаче на проверку'], { field: 'results' });
   }
-  if (status === task.status) return task;
   if (ctx.actor.role === 'agent') {
-    if (status === 'done' || task.status === 'done' || status === 'todo') {
+    if (status === 'todo') {
       fail('forbidden', ['Only an administrator can make this transition', 'Этот переход доступен только администратору']);
     }
     if (!agentMoves[task.status].includes(status)) {
       fail('conflict', ['This transition is unavailable from the current task status', 'Переход недоступен из текущего статуса задачи']);
     }
   }
-  const transitionId = appendTransition(ctx, task.id, task.status, status, input.results);
+  const transitionId = appendTransition(ctx, task.id, columnForId(columns, task.column_id), target, input.results);
   ctx.db.prepare(`
-    UPDATE tasks SET status = ?, version = version + 1, updated_at = ? WHERE id = ?
-  `).run(status, ctx.now, task.id);
-  if (status === 'done') cancelReminders(ctx, task.id);
-  if (ctx.actor.role === 'admin' && task.assignee_id !== null && isMember(ctx, task.project_id, task.assignee_id)) {
-    emit(ctx, task, { role: 'agent', id: task.assignee_id }, 'status_changed', transitionId,
+    UPDATE tasks SET status = ?, column_id = ?, version = version + 1, updated_at = ? WHERE id = ?
+  `).run(status, target.id, ctx.now, task.id);
+  if (status === 'done' && task.status !== 'done') cancelReminders(ctx, task.id);
+  const assignee = task.assignee_id === null ? undefined : projectParticipant(ctx, task.project_id, task.assignee_id);
+  if (task.status !== status && assignee) {
+    emit(ctx, task, assignee, 'status_changed', transitionId,
       undefined, { from_status: task.status, to_status: status });
   }
-  if (ctx.actor.role === 'agent' && status === 'review') {
-    emit(ctx, task, admin(ctx), 'review_requested', transitionId);
+  if (ctx.actor.role === 'agent' && entersReview) {
+    const owner = person(ctx, agentProfile(ctx, ctx.actor.id)!.owner_id);
+    emit(ctx, task, owner, 'review_requested', transitionId);
+    emit(ctx, task, projectOwner(ctx, task.project_id), 'review_requested', transitionId);
+  } else if (entersReview && assignee?.id === ctx.actor.id) {
+    emit(ctx, task, projectOwner(ctx, task.project_id), 'review_requested', transitionId);
   }
   return getTask(ctx, input);
 };
 
 const taskArchive: Handler = (ctx, input) => {
   const task: Task = getTask(ctx, input);
-  if (ctx.actor.role !== 'admin') fail('forbidden', ['Only an administrator can archive or restore tasks', 'Архивировать и восстанавливать задачи может только администратор']);
   checkVersion(task, input.expected_version);
   if (task.archived === input.archived) return task;
   let assignee = task.assignee_id;
-  if (!input.archived && assignee !== null && !isMember(ctx, task.project_id, assignee)) assignee = null;
+  if (!input.archived && assignee !== null && !projectParticipant(ctx, task.project_id, assignee)) assignee = null;
   ctx.db.prepare(`
     UPDATE tasks SET archived = ?, assignee_id = ?, version = version + 1, updated_at = ? WHERE id = ?
   `).run(Number(input.archived), assignee, ctx.now, task.id);
@@ -321,8 +344,9 @@ const taskTermsSet: Handler = (ctx, input) => {
   const task: Task = getTask(ctx, input, true);
   requireEditor(ctx, task);
   const current = currentTerms(ctx, task.id);
-  if (current.locked_by_admin && ctx.actor.role !== 'admin') {
-    fail('forbidden', ['Only an administrator can edit protected task terms', 'Защищённые условия может изменить только администратор']);
+  const managing = canManageProject(ctx, task.project_id);
+  if (current.locked_by_admin && !managing) {
+    fail('forbidden', ['Only a project manager can edit protected task terms', 'Защищённые условия может изменить только управляющий проектом']);
   }
   if (task.status === 'done') fail('conflict', ['Terms are read-only for completed tasks', 'Условия завершённой задачи доступны только для чтения']);
   checkVersion(task, input.expected_version);
@@ -346,7 +370,7 @@ const taskTermsSet: Handler = (ctx, input) => {
   });
   const removed_ids = current.criteria.filter(({ id }) => !retainedIds.has(id)).map(({ id }) => id);
   const out_of_scope_changed = input.out_of_scope !== current.out_of_scope;
-  const locked_by_admin = current.locked_by_admin || ctx.actor.role === 'admin';
+  const locked_by_admin = current.locked_by_admin || managing;
   const criteriaChanged = criteria.length !== current.criteria.length ||
     criteria.some(({ id, text }, i) => id !== current.criteria[i].id || text !== current.criteria[i].text);
   if (!criteriaChanged && !out_of_scope_changed && locked_by_admin === current.locked_by_admin) {
@@ -355,8 +379,9 @@ const taskTermsSet: Handler = (ctx, input) => {
   const terms: Terms = { criteria, revision: current.revision + 1, out_of_scope: input.out_of_scope, locked_by_admin };
   insertTerms(ctx, task.id, terms);
   ctx.db.prepare('UPDATE tasks SET version = version + 1, updated_at = ? WHERE id = ?').run(ctx.now, task.id);
-  if (task.assignee_id !== null && isMember(ctx, task.project_id, task.assignee_id)) {
-    emit(ctx, task, { role: 'agent', id: task.assignee_id }, 'terms_changed', id(), undefined, {
+  const assignee = task.assignee_id === null ? undefined : projectParticipant(ctx, task.project_id, task.assignee_id);
+  if (assignee) {
+    emit(ctx, task, assignee, 'terms_changed', id(), undefined, {
       added_ids, edited_ids, removed_ids, out_of_scope_changed, revision: terms.revision, locked_by_admin,
     });
   }
@@ -380,21 +405,34 @@ const taskGet: Handler = (ctx, input) => {
 const historyList: Handler = (ctx, input) => {
   const task: Task = getTask(ctx, input);
   const result = keysetPage(
-    input, 'history_list', ['number'],
+    input, cursorScope(ctx, 'history_list'), ['number'],
     (previous, limit) => ctx.db.prepare(`
       SELECT t.id, t.task_id, t.from_status, t.to_status, t.created_at, t.seq,
-        t.author_id, p.role AS author_role, t.review_json
+        t.author_id, p.role AS author_role, t.review_json,
+        t.from_column_id, t.to_column_id, t.from_column_label, t.to_column_label
       FROM task_transitions AS t JOIN principals AS p ON p.id = t.author_id
       WHERE t.task_id = ? ${previous === null ? '' : 'AND t.seq > ?'}
       ORDER BY t.seq LIMIT ?
     `).all(task.id, ...(previous ?? []), limit) as TransitionRow[],
     (row) => [row.seq],
   );
-  const items: Transition[] = result.items.map(({ author_id, author_role, review_json, ...row }) => ({
-    ...row,
-    author: { id: author_id, role: author_role },
-    review: review_json === null ? null : JSON.parse(review_json as string),
-  }));
+  const items: Transition[] = result.items.map(({
+    author_id, author_role, review_json, from_column_label, to_column_label, ...row
+  }) => {
+    const from_column_id = row.from_column_id ?? row.from_status;
+    const to_column_id = row.to_column_id ?? row.to_status;
+    return {
+      ...row,
+      from_column_id,
+      to_column_id,
+      from_column_label: from_column_label === null
+        ? (from_column_id === null ? null : columnLabels(from_column_id))
+        : JSON.parse(from_column_label),
+      to_column_label: to_column_label === null ? columnLabels(to_column_id) : JSON.parse(to_column_label),
+      author: { id: author_id, role: author_role },
+      review: review_json === null ? null : JSON.parse(review_json),
+    };
+  });
   return { items, next_cursor: result.next_cursor };
 };
 
