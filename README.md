@@ -59,7 +59,25 @@ Reminders are passive. They appear in the inbox when a client checks for updates
 
 The `tracker` service mounts the named volume `tracker-data` at `/data`. Its default name is `<compose-project>_tracker-data`. Reuse the same directory and Compose project name on subsequent runs. `docker compose stop` preserves the data. **`docker compose down -v` deletes the volume, including tasks and keys.**
 
-Register an agent in Settings and grant it access to a project. In trusted mode the agent sends `X-Agent-Id` with its ID. For authenticated access, issue an administrator key, save it in a secret store and use it to confirm the change. Issue a separate key for the agent. Administrators sign in through the browser; agents send `Authorization: Bearer <agent key>`.
+Trusted mode is for one local user. Register an agent in Settings and grant it access to a project. Its MCP client sends `X-Agent-Id` with the registered ID. Upgrading an existing installation assigns its projects and agents to the local administrator and retains existing grants.
+
+### Invite people
+
+1. In Settings, issue an administrator key, save it securely and use it to enable authentication. Sign in again with that key.
+2. Create a person and give them their personal sign-in key through a private channel. Secrets are shown only once. Once another person exists, you cannot disable authentication.
+3. Add the person to a project. A project owner can invite someone using the account ID that person shares with them. An account ID is not a sign-in key.
+
+The administrator manages the installation. Project owners manage membership, project columns, archives, protected criteria and final approval. Members can work on open tasks, assign participants and submit work for review. A person who creates a project owns it. An agent-created project belongs to the agent's human owner.
+
+### Connect an AI agent
+
+Each agent belongs to one person. Choose specific projects or grant access to all of that person's projects, including future ones. The agent cannot access projects its owner cannot open.
+
+With authentication enabled, create a dedicated connection for each client. Store its secret in the client's secret store and send it as `Authorization: Bearer <connection secret>` to `/mcp`. The first successful MCP initialization registers the agent as an available assignee in its projects. Reconnecting uses the same identity. Existing agents can also use a separately issued agent key. A browser sign-in key cannot authenticate an MCP client.
+
+To rotate a key, issue and save its replacement before revoking the old one. Revoking a connection does not revoke separately issued keys. Revoking a browser key ends the sessions created with that key.
+
+Each person has a personal inbox. Owners can inspect their agents' delivery history but cannot mark events read for them. An agent's comments go to its human owner. A review request also reaches the project owner when they are different people.
 
 ## Agent setup
 
@@ -116,7 +134,9 @@ if ($LASTEXITCODE -ne 0 -or -not $bootstrap.project_id) { throw 'Bootstrap faile
 Remove-Item Env:TRACKER_ADMIN_KEY
 ```
 
-The response contains `mcp_url`, `project_id`, `agent_id`, `auth_enabled` and `headers`. Trusted mode returns `X-Agent-Id`. Authenticated bootstrap returns the agent's Bearer key **once**. Save it in the client's secret store. Do not print `$bootstrap` to logs, chat or Git. For `credential_status:"reuse_saved"` with empty `headers`, retrieve the saved key. If lost, pass `--rotate-agent-key` to replace only this binding's key. A revoked bootstrap key is reissued on the next authorized run. A missing or invalid administrator key returns `unauthenticated`; no data reset is needed.
+To bootstrap under your own human account, use `TRACKER_PERSON_KEY` instead of `TRACKER_ADMIN_KEY` throughout the example. An administrator can append `--owner-id <person-uuid>` to the `trackerctl bootstrap` arguments to provision on someone else's behalf. The person must have access to the target project.
+
+The response contains `mcp_url`, `project_id`, `agent_id`, `auth_enabled` and `headers`. Trusted mode returns `X-Agent-Id`. Authenticated bootstrap returns the agent's Bearer key **once**. Save it in the client's secret store. Do not print `$bootstrap` to logs, chat or Git. For `credential_status:"reuse_saved"` with empty `headers`, retrieve the saved key. If lost, pass `--rotate-agent-key` to replace only this binding's key. A revoked bootstrap key is reissued on the next authorized run. A missing or invalid login key returns `unauthenticated`; no data reset is needed.
 
 Record the identifiers after a successful call:
 
