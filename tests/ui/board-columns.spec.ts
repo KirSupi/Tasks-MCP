@@ -1,0 +1,143 @@
+import { expect, type Page } from '@playwright/test';
+import type { BoardStatuses } from '../../src/contracts.js';
+import { test } from './russian.js';
+import { createProject, createTask, navigateWorkspace, openBoard, openCard, operation, selectProject } from './tracker.js';
+
+const editor = (page: Page) => page.getByRole('dialog', { name: 'Доска и статусы' });
+const column = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+const row = (page: Page, name: string) => editor(page).getByRole('group', { name, exact: true });
+const save = (page: Page) => editor(page).getByRole('button', { name: 'Сохранить колонки', exact: true }).click();
+
+test('global columns are inherited, project edits stay local, and reset resumes inheritance', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const first = await createProject(request, url, 'Поддержка');
+  const second = await createProject(request, url, 'Поставка');
+  const before = await operation<{ columns: object[] }>(request, url, 'board_statuses_get');
+  await openBoard(page, first);
+  await navigateWorkspace(page, 'Настройки');
+  await page.getByRole('button', { name: 'Доска и статусы', exact: true }).click();
+  const scope = editor(page).getByRole('combobox', { name: 'Область настроек' });
+  await expect(scope).toHaveValue('global');
+  await scope.selectOption(second.id);
+  await expect(editor(page).getByText('Наследует общие настройки')).toBeVisible();
+  await scope.selectOption('global');
+  try {
+    await row(page, 'Бэклог').getByRole('switch').click();
+    await save(page);
+    await expect(editor(page)).toBeHidden();
+
+    await navigateWorkspace(page, 'Доска');
+    await selectProject(page, first.name);
+    await expect(column(page, 'Бэклог')).toBeVisible();
+    await page.getByRole('button', { name: 'Колонки', exact: true }).click();
+    await expect(editor(page).getByText(first.name, { exact: true })).toBeVisible();
+    await row(page, 'Бэклог').getByRole('textbox', { name: 'Название' }).fill('План команды');
+    await save(page);
+    await expect(column(page, 'План команды')).toBeVisible();
+
+    await selectProject(page, second.name);
+    await expect(column(page, 'Бэклог')).toBeVisible();
+    await expect(column(page, 'План команды')).toBeHidden();
+    await selectProject(page, first.name);
+    await expect(column(page, 'План команды')).toBeVisible();
+    await page.getByRole('button', { name: 'Колонки', exact: true }).click();
+    await editor(page).getByRole('button', { name: 'Вернуть общие настройки' }).click();
+    await editor(page).getByRole('button', { name: 'Подтвердить сброс' }).click();
+    await expect(column(page, 'Бэклог')).toBeVisible();
+    await expect(column(page, 'План команды')).toBeHidden();
+  } finally {
+    const current = await operation<{ version: string }>(request, url, 'board_statuses_get');
+    await operation(request, url, 'board_statuses_set', { expected_version: current.version, columns: before.columns });
+  }
+});
+
+test('reorders columns and remaps an occupied review column to an exact custom destination', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Редакция');
+  const task = await createTask(request, url, project, 'Проверить макет', { criteria: [{ text: 'Сверить итог' }] });
+  await openBoard(page, project);
+  await page.getByRole('button', { name: '+ Колонка', exact: true }).click();
+  const custom = 'Вычитка';
+  await editor(page).getByRole('textbox', { name: 'Название новой колонки' }).fill(custom);
+  await editor(page).getByRole('combobox', { name: 'Поведение новой колонки' }).selectOption('review');
+  await editor(page).getByRole('button', { name: 'Добавить колонку', exact: true }).click();
+  await row(page, custom).getByRole('button', { name: 'Выше' }).press('Enter');
+  await row(page, custom).getByRole('button', { name: 'Перетащить' })
+    .dragTo(row(page, 'На проверке').getByRole('button', { name: 'Перетащить' }), { steps: 10 });
+  await save(page);
+  await expect(column(page, custom)).toBeVisible();
+
+  await page.getByRole('button', { name: `Переместить задачу #${task.number}` }).click();
+  await page.getByRole('menuitem', { name: custom, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: task.title });
+  await dialog.getByRole('combobox', { name: 'Результат' }).selectOption('passed');
+  await dialog.getByRole('textbox', { name: 'Пояснение' }).fill('Совпадает');
+  await dialog.getByRole('button', { name: 'Передать на проверку' }).click();
+  await expect(dialog.getByText('Задача передана на проверку.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await openBoard(page, project);
+  await expect(column(page, custom).getByRole('button', { name: task.title })).toBeVisible();
+  const headings = page.getByTestId('board-scroll').getByRole('heading', { level: 2 });
+  await expect(headings).toHaveText(['К выполнению', 'В работе', custom, 'На проверке', 'Готово']);
+
+  await column(page, custom).getByRole('button', { name: `Переместить задачу #${task.number}` }).click();
+  await page.getByRole('menuitem', { name: 'На проверке', exact: true }).click();
+  await expect(column(page, 'На проверке').getByRole('button', { name: task.title })).toBeVisible();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Колонки', exact: true }).click();
+  await row(page, 'На проверке').getByRole('switch').click();
+  await save(page);
+  await expect(editor(page).getByText('Задач для переноса: 1')).toBeVisible();
+  await editor(page).getByRole('combobox', { name: 'Перенести задачи из «На проверке»' }).selectOption({ label: custom });
+  await editor(page).getByRole('button', { name: 'Подтвердить перенос' }).click();
+  await expect(column(page, custom).getByRole('button', { name: task.title })).toBeVisible();
+  const reopened = await openCard(page, task.title);
+  const exact = await reopened.getByRole('combobox', { name: 'Статус' }).inputValue();
+  expect(exact).not.toBe('review');
+  const stored = await operation<{ task: { column_id: string; status: string } }>(request, url, 'task_get', {
+    project_id: project.id, task_id: task.id,
+  });
+  expect(stored.task).toMatchObject({ column_id: exact, status: 'review' });
+  await page.keyboard.press('Escape');
+
+  const reviewPeer = await createTask(request, url, project, 'Проверить другую версию');
+  const board = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id: project.id });
+  const columns = board.columns.map(column => column.id === 'review' ? { ...column, enabled: true } : column);
+  await operation(request, url, 'board_statuses_set', {
+    project_id: project.id, expected_version: board.version, columns,
+  });
+  await operation(request, url, 'task_move', {
+    project_id: project.id, task_id: reviewPeer.id, expected_version: reviewPeer.version, status: 'review', column_id: 'review',
+  });
+  await openBoard(page, project);
+  await expect(column(page, 'На проверке').getByRole('button', { name: reviewPeer.title })).toBeVisible();
+  await page.getByRole('button', { name: 'Фильтр', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Статус' }).selectOption({ label: custom });
+  await expect(column(page, custom).getByRole('button', { name: task.title })).toBeVisible();
+  await expect(page.getByRole('button', { name: reviewPeer.title })).toBeHidden();
+});
+
+test('a stale mobile editor reloads the current project columns and returns focus on Escape', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Доска на телефоне');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openBoard(page, project);
+  const trigger = page.getByRole('button', { name: 'Колонки', exact: true });
+  await trigger.click();
+  await row(page, 'В работе').getByRole('textbox', { name: 'Название' }).fill('Мой черновик');
+  const current = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id: project.id });
+  const columns = current.columns.map(column => column.id === 'in_progress' ? { ...column, name: 'Изменено в другом окне' } : column);
+  await operation(request, url, 'board_statuses_set', {
+    project_id: project.id, columns, expected_version: current.version,
+  });
+  await save(page);
+  await expect(editor(page).getByRole('alert')).toBeVisible();
+  await editor(page).getByRole('button', { name: 'Обновить колонки' }).click();
+  await expect(row(page, 'Изменено в другом окне')).toBeVisible();
+  await expect(row(page, 'Мой черновик')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(editor(page)).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(column(page, 'Изменено в другом окне')).toBeVisible();
+});

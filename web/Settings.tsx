@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Copy, Plus } from 'lucide-react';
 import { api, ApiError, toLocal, uuid, type Agent, type Project } from './api.js';
 import Appearance from './Appearance.js';
+import BoardColumns, { columnsEditorLabel } from './BoardColumns.js';
 import { Button } from './components/ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
 import { Input } from './components/ui/input.js';
@@ -558,6 +559,7 @@ function Preferences({ settings, onSettings, onChanged }: {
 }
 
 export default function Settings({ projects, agents, onChanged }: Props) {
+  const [columnsOpen, setColumnsOpen] = useState(false);
   const [settings, setSettings] = useState<PreferencesData | null>(null);
   const [error, setError] = useState<Issue | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -575,6 +577,16 @@ export default function Settings({ projects, agents, onChanged }: Props) {
 
   return <section className="workspace-admin" aria-label={t('Settings', 'Настройки')}>
     <Appearance/>
+    <section className="shell-surface workspace-admin-card" aria-labelledby="settings-board-columns">
+      <div className="workspace-admin-section-heading">
+        <p className="workspace-admin-eyebrow">{t('Workflow', 'Рабочий процесс')}</p>
+        <h2 id="settings-board-columns">{columnsEditorLabel()}</h2>
+        <p className="muted">{t('Set global board columns or customize them for a project.',
+          'Задайте общие колонки доски или настройте их для отдельного проекта.')}</p>
+      </div>
+      <Button variant="outline" onClick={() => setColumnsOpen(true)}>{columnsEditorLabel()}</Button>
+      {columnsOpen && <BoardColumns projects={projects} onSaved={onChanged} onClose={() => setColumnsOpen(false)} />}
+    </section>
     <section className="shell-surface workspace-admin-card" aria-labelledby="settings-agents">
       <div className="workspace-admin-section-heading">
         <p className="workspace-admin-eyebrow">{t('Project access', 'Доступ к проектам')}</p>

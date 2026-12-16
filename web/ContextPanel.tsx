@@ -20,7 +20,10 @@ type Review = {
   transition_id: string; terms_revision: number; out_of_scope: string; author: Principal; created_at: string;
   results: { criterion_id: string; text: string; outcome: Outcome; note: string }[];
 };
-type Transition = { id: string; from_status: Status | null; to_status: Status; author: Principal; created_at: string; review: Review | null };
+type Transition = {
+  id: string; from_status: Status | null; to_status: Status; author: Principal; created_at: string; review: Review | null;
+  from_column_label?: { en: string; ru: string } | null; to_column_label?: { en: string; ru: string };
+};
 type Data = {
   task: { id: string; status: Status; archived: boolean; assignee_id: string | null; version: number };
   latest_handoff: Handoff | null;
@@ -324,7 +327,10 @@ function History({ scope, revision, version, latest, label }: {
     <ol className="task-panels-list task-panels-timeline">
       {page.items.map(transition => <li key={transition.id} className="task-panels-entry" {...targetEntry(transition.id)}>
         <div className="task-panels-entry-head">
-          <strong>{transition.from_status ? `${t(...statusLabels[transition.from_status])} →` : t("Created ·", "Создана ·")} {t(...statusLabels[transition.to_status])}</strong>
+          <strong>{transition.from_status ? `${transition.from_column_label
+            ? t(transition.from_column_label.en, transition.from_column_label.ru)
+            : t(...statusLabels[transition.from_status])} →` : t("Created ·", "Создана ·")} {transition.to_column_label
+            ? t(transition.to_column_label.en, transition.to_column_label.ru) : t(...statusLabels[transition.to_status])}</strong>
           <PanelTime date={transition.created_at} />
         </div>
         <p className="task-panels-meta">{label(transition.author)}</p>

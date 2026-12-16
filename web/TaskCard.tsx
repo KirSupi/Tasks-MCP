@@ -1,9 +1,11 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ComponentProps, FormEvent, KeyboardEvent, RefObject } from 'react';
-import { Archive, ArchiveRestore, CalendarDays, Check, ChevronDown, CircleDashed, CircleDot, Ellipsis, Eye, Flag, Pencil, UserRound, X } from 'lucide-react';
+import { Archive, ArchiveRestore, CalendarDays, Check, ChevronDown, Ellipsis, Flag, Pencil, UserRound, X } from 'lucide-react';
 import Markdown from 'react-markdown';
-import { api, fromLocal, toLocal, uuid } from './api.js';
+import type { BoardColumn, BoardStatuses, TaskStatus } from '../src/contracts.js';
+import { api, ApiError, fromLocal, toLocal, uuid } from './api.js';
 import type { Agent, Project } from './api.js';
+import { behaviorLabel, columnLabel, ColumnIcon } from './board-statuses.js';
 import { useChangeTarget } from './ChangeTarget.js';
 import Collaboration from './Collaboration.js';
 import type { PanelChanges } from './Collaboration.js';
@@ -23,20 +25,16 @@ type Props = {
   project: Project;
   agents: Agent[];
   taskId: string | null;
-  requestedTransition?: 'review';
+  requestedTransition?: BoardColumn;
+  settings?: BoardStatuses;
+  settingsFailure?: unknown;
+  onReloadColumns: () => void;
   navigationGuard: RefObject<TaskNavigationGuard | null>;
   onClose: () => void;
   onChanged: () => void;
 };
 
-const statusLabels = () => ({
-  todo: t('To do', 'К выполнению'),
-  in_progress: t('In progress', 'В работе'),
-  review: t('In review', 'На проверке'),
-  done: t('Done', 'Готово'),
-});
 const priorityLabels = () => ({ low: t('Low', 'Низкий'), normal: t('Normal', 'Обычный'), high: t('High', 'Высокий') });
-const statusIcons = { todo: CircleDashed, in_progress: CircleDot, review: Eye, done: Check };
 const outcomeLabels = () => ({
   passed: t('Meets criterion', 'Соответствует'),
   failed: t('Does not meet criterion', 'Не соответствует'),
@@ -49,7 +47,6 @@ const tabLabels = () => ({
   context: t('Context and history', 'Контекст и история'),
 });
 
-type Status = keyof ReturnType<typeof statusLabels>;
 type Priority = keyof ReturnType<typeof priorityLabels>;
 type Outcome = keyof ReturnType<typeof outcomeLabels>;
 const tabOrder = ['overview', 'terms', 'collaboration', 'context'] as const;
@@ -73,7 +70,8 @@ type Fields = {
 type Task = Fields & {
   id: string;
   number: number;
-  status: Status;
+  status: TaskStatus;
+  column_id?: string;
   archived: boolean;
   version: number;
   created_by: Author;
@@ -126,7 +124,7 @@ type Validation = { issue: FieldIssue | null; issueId: string };
 type Edit =
   | { kind: 'fields'; base: Task; draft: FieldDraft }
   | { kind: 'terms'; version: number; base: Terms; draft: TermsDraft }
-  | { kind: 'review'; version: number; criteria: Criterion[]; answers: Record<string, Answer> };
+  | { kind: 'review'; version: number; columnId: string; criteria: Criterion[]; answers: Record<string, Answer> };
 
 const emptyFields: FieldDraft = { title: '', description: '', priority: 'normal', assignee_id: '', due_at: '' };
 const noTerms: TermsDraft = { criteria: [], out_of_scope: '' };
@@ -200,7 +198,7 @@ function rebase(edit: Edit | null, latest: CardData): Edit | null {
       const answer = edit.answers[id];
       if (answer && previousText.get(id) === text) answers[id] = answer;
     }
-    return { kind: 'review', version: latest.task.version, criteria, answers };
+    return { ...edit, version: latest.task.version, criteria, answers };
   }
   const oldText = new Map(edit.base.criteria.map(({ id, text }) => [id, text]));
   const currentText = new Map(latest.terms.criteria.map(({ id, text }) => [id, text]));
@@ -434,7 +432,8 @@ export default function TaskCard(props: Props) {
   return <TaskCardDialog key={`${props.project.id}:${props.taskId ?? ''}`} {...props} />;
 }
 
-function TaskCardDialog({ project, agents, taskId, requestedTransition, navigationGuard, onClose, onChanged }: Props) {
+function TaskCardDialog({ project, agents, taskId, requestedTransition, settings, settingsFailure, onReloadColumns,
+  navigationGuard, onClose, onChanged }: Props) {
   useLanguage();
   const target = useChangeTarget();
   const [cardId, setCardId] = useState(taskId);
@@ -447,7 +446,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const [termsExpanded, setTermsExpanded] = useState(false);
   const [issue, setIssue] = useState<FieldIssue | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [targetStatus, setTargetStatus] = useState<Status | null>(null);
+  const [targetColumnId, setTargetColumnId] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof errorInfo> | null>(null);
   const [loadError, setLoadError] = useState<ReturnType<typeof errorInfo> | null>(null);
   const [notice, setNotice] = useState<keyof ReturnType<typeof noticeMessages> | null>(null);
@@ -467,7 +466,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const formId = `${id}-form`;
   const validation = { issue, issueId: `${id}-issue` };
   const requestSequence = useRef(0);
-  const pendingReview = useRef(requestedTransition === 'review');
+  const pendingReview = useRef(requestedTransition);
   const mutationInProgress = useRef(false);
   const pendingPanelMutations = useRef(0);
   const createAttempt = useRef<{ payload: string; id: string } | null>(null);
@@ -475,9 +474,12 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const projectAgents = agents.filter(agent => agent.project_ids.includes(project.id));
   const task = data?.task;
   const archived = project.archived || Boolean(task?.archived);
-  const statuses = statusLabels();
+  const columns = settings?.columns.filter(column => column.enabled) ?? [];
+  const currentColumnId = task?.column_id ?? task?.status;
+  const currentColumn = settings?.columns.find(column => column.id === currentColumnId);
+  const destination = columns.find(column => column.id === targetColumnId && column.id !== currentColumnId);
+  const nameOf = (column: BoardColumn) => columnLabel(column, settings?.defaults ?? []);
   const priorities = priorityLabels();
-  const StatusIcon = statusIcons[task?.status ?? 'todo'];
   const outcomes = outcomeLabels();
   const tabs = tabLabels();
   const authorName = (author: Author) => author.role === 'admin' ? t('Administrator', 'Администратор')
@@ -496,10 +498,11 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
       if (sequence !== requestSequence.current) return;
       setData(latest);
       if (pendingReview.current) {
-        pendingReview.current = false;
-        if (!project.archived && !latest.task.archived && latest.task.status !== 'review') {
-          if (latest.terms.criteria.length) startReview(latest);
-          else setTargetStatus('review');
+        const requested = pendingReview.current;
+        pendingReview.current = undefined;
+        if (!project.archived && !latest.task.archived) {
+          if (latest.task.status !== 'review' && latest.terms.criteria.length) startReview(latest, requested.id);
+          else setTargetColumnId(requested.id);
         }
       }
       if (preserveDraft) {
@@ -558,7 +561,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
     setPanelsBusy(pendingPanelMutations.current > 0);
   }, []);
   const taskDirty = cardId
-    ? editChanged(edit) || Boolean(targetStatus && targetStatus !== task?.status)
+    ? editChanged(edit) || Boolean(destination)
     : fieldsChanged(fields, emptyFields) || termsChanged(initialTerms, noTerms);
 
   function requestDiscard(proceed: () => void, cancel?: () => void, scope = 'card') {
@@ -597,6 +600,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
       await operation();
       onChanged();
     } catch (error) {
+      if (error instanceof ApiError && error.details.field === 'column_id') onReloadColumns();
       setFailure(errorInfo(error, requestLanguage));
       if (scrollArea.current) scrollArea.current.scrollTop = 0;
     } finally {
@@ -664,7 +668,7 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
       const invalid = termsIssue(edit.draft);
       if (invalid) { setIssue(invalid); return; }
     } else {
-      if (data.task.status === 'review') return;
+      if (data.task.status === 'review' || !reviewColumn) return;
       for (const criterion of data.terms.criteria) {
         const answer = edit.answers[criterion.id];
         if (!answer?.outcome) {
@@ -698,11 +702,14 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
           break;
         }
         case 'review': {
-          updated = await api<Task>('task_move', { ...key, expected_version: edit.version, status: 'review', results });
+          updated = await api<Task>('task_move', {
+            ...key, expected_version: edit.version, status: 'review', column_id: edit.columnId, results,
+          });
           break;
         }
       }
       setData(current => current && { ...current, task: updated, terms });
+      if (edit.kind === 'review') setTargetColumnId(null);
       setEdit(null);
       setIssue(null);
       setNotice(edit.kind === 'review' ? 'review' : 'saved');
@@ -711,32 +718,32 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
     });
   }
 
-  function changeTask(operation: 'task_move' | 'task_archive', patch: { status: Status } | { archived: boolean }) {
+  function changeTask(operation: 'task_move' | 'task_archive', patch: { status: TaskStatus; column_id: string } | { archived: boolean }) {
     if (!task) return;
     void mutate(async () => {
       const updated = await api<Task>(operation, {
         project_id: project.id, task_id: task.id, expected_version: task.version, ...patch,
       });
       setData(current => current && { ...current, task: updated });
-      if (operation === 'task_move') setTargetStatus(null);
+      if (operation === 'task_move') setTargetColumnId(null);
       setNotice(operation === 'task_archive' ? (updated.archived ? 'archived' : 'restored') : 'moved');
       await readCard(updated.id);
     });
   }
 
   function move() {
-    if (!data || !targetStatus || targetStatus === data.task.status) return;
-    if (targetStatus === 'review' && data.terms.criteria.length) {
-      startReview(data);
+    if (!data || !destination) return;
+    if (destination.status === 'review' && data.task.status !== 'review' && data.terms.criteria.length) {
+      startReview(data, destination.id);
     } else {
-      changeTask('task_move', { status: targetStatus });
+      changeTask('task_move', { status: destination.status, column_id: destination.id });
     }
   }
 
-  function startReview(card: CardData) {
+  function startReview(card: CardData, columnId: string) {
     selectTab('terms');
-    setTargetStatus(null);
-    startEdit({ kind: 'review', version: card.task.version, criteria: card.terms.criteria, answers: {} });
+    setTargetColumnId(null);
+    startEdit({ kind: 'review', columnId, version: card.task.version, criteria: card.terms.criteria, answers: {} });
   }
 
   function startEdit(next: Edit) {
@@ -763,13 +770,14 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
   const blocked = dismissBlocked || loading || Boolean(cardId && failure?.conflict);
   const panelChanges = { onRefresh: refreshNested, onDraftChange: reportDraft, onPendingChange: reportPending };
   const reviewEdit = edit?.kind === 'review' ? edit : null;
+  const reviewColumn = columns.find(column => column.id === reviewEdit?.columnId);
   const creating = !cardId && !project.archived;
   const submitLabel = creating ? t('Create task', 'Создать задачу')
     : edit?.kind === 'terms' ? t('Save terms', 'Сохранить условия')
       : edit?.kind === 'review' ? t('Submit for review', 'Передать на проверку') : t('Save', 'Сохранить');
   const submitDisabled = blocked || archived
     || (edit?.kind === 'terms' && task?.status === 'done')
-    || (edit?.kind === 'review' && task?.status === 'review');
+    || (edit?.kind === 'review' && (task?.status === 'review' || !reviewColumn));
   const overview = tab === 'overview';
   const showOverview = overview && edit?.kind !== 'fields';
   const startFieldEdit = () => {
@@ -863,6 +871,14 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
             onClick={() => cardId && void readCard(cardId, Boolean(failure?.conflict))}>{t('Retry loading', 'Повторить загрузку')}</Button>
         </div>}
         {notice && <p className="task-card-notice" role="status">{noticeMessages()[notice]}</p>}
+        {settingsFailure != null && <div className="task-card-feedback error" role="alert">
+          <p>{t('Could not load board columns.', 'Не удалось загрузить колонки доски.')}</p>
+          <Button variant="outline" onClick={onReloadColumns}>{t('Reload columns', 'Обновить колонки')}</Button>
+        </div>}
+        {reviewEdit && settings && !reviewColumn && <p className="task-card-warning" role="alert">
+          {t('The selected review column is unavailable. Cancel this submission and choose another column.',
+            'Выбранная колонка проверки недоступна. Отмените отправку и выберите другую колонку.')}
+        </p>}
         {cardId && !data && loading && <p className="muted" role="status">{t('Loading task card…', 'Загрузка карточки…')}</p>}
 
         {!cardId && (project.archived ? <p className="muted">{t('You cannot create tasks in an archived project.', 'В архивном проекте нельзя создавать задачи.')}</p> :
@@ -904,11 +920,14 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
                 </dt>
                 <dd>
                   {archived ? <span className={`task-card-property task-card-status-${data.task.status}`}>
-                    <StatusIcon aria-hidden="true" />
-                    {statuses[data.task.status]}
-                  </span> : <select id={`${id}-status`} className="ui-input" disabled={busy}
-                    value={targetStatus ?? data.task.status} onChange={event => setTargetStatus(event.target.value as Status)}>
-                    {Object.entries(statuses).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
+                     {currentColumn && <ColumnIcon icon={currentColumn.icon} color={currentColumn.color} />}
+                     <span>{currentColumn ? nameOf(currentColumn) : behaviorLabel(data.task.status)}</span>
+                   </span> : <select id={`${id}-status`} className="ui-input" disabled={busy || !settings}
+                     value={destination?.id ?? currentColumnId} onChange={event => setTargetColumnId(event.target.value)}>
+                     {!columns.some(column => column.id === currentColumnId) && <option value={currentColumnId}>
+                       {currentColumn ? nameOf(currentColumn) : behaviorLabel(data.task.status)}
+                     </option>}
+                     {columns.map(column => <option key={column.id} value={column.id}>{nameOf(column)}</option>)}
                   </select>}
                 </dd>
               </div>
@@ -918,8 +937,8 @@ function TaskCardDialog({ project, agents, taskId, requestedTransition, navigati
                 {data.task.due_at ? <time dateTime={data.task.due_at}>{displayDate(data.task.due_at, true)}</time> : displayDate(null)}
               </dd></div>
             </dl>
-            {!archived && targetStatus && targetStatus !== data.task.status && <Button variant="outline" disabled={blocked}
-              onClick={move}>{targetStatus === 'review'
+             {!archived && destination && <Button variant="outline" disabled={blocked}
+               onClick={move}>{destination.status === 'review' && data.task.status !== 'review'
                 ? t('Submit for review', 'Передать на проверку') : t('Change status', 'Изменить статус')}</Button>}
             <details className="task-card-metadata">
               <summary>{t('Task metadata', 'Сведения о задаче')}</summary>

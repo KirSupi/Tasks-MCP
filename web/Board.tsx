@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, CalendarDays, CircleCheck, CircleDashed, Columns2, Ellipsis, Eye, Filter, Plus, Search, SlidersHorizontal, UserRound, X } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import { Archive, CalendarDays, Columns2, Ellipsis, Filter, Plus, Search, SlidersHorizontal, UserRound, X } from 'lucide-react';
+import type { BoardColumn, BoardStatuses, TaskStatus } from '../src/contracts.js';
 import { api, toLocal } from './api.js';
 import type { Agent, Project } from './api.js';
+import BoardColumns from './BoardColumns.js';
+import { behaviorLabel, columnLabel, ColumnIcon, defaultColumn } from './board-statuses.js';
 import { Button } from './components/ui/button.js';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from './components/ui/dropdown-menu.js';
 import { Input } from './components/ui/input.js';
@@ -9,9 +13,6 @@ import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover
 import { ProjectMark } from './components/ui/project-mark.js';
 import { language, locale, t, useLanguage } from './i18n.js';
 import './board.css';
-
-const statuses = ['todo', 'in_progress', 'review', 'done'] as const;
-type Status = typeof statuses[number];
 
 const assigneeVisibilityKey = 'tasks-mcp.board.show-assignees';
 
@@ -25,32 +26,24 @@ function readAssigneeVisibility() {
 
 let showAssigneesPreference = readAssigneeVisibility();
 
-function statusLabel(status: Status) {
-  return {
-    todo: t('To do', 'К выполнению'),
-    in_progress: t('In progress', 'В работе'),
-    review: t('In review', 'На проверке'),
-    done: t('Done', 'Готово'),
-  }[status];
-}
-
 type Task = {
   id: string;
   number: number;
   title: string;
-  status: Status;
+  status: TaskStatus;
+  column_id?: string;
   priority: 'high' | 'normal' | 'low';
   assignee_id: string | null;
   due_at: string | null;
   version: number;
 };
 type Page = { items: Task[]; next_cursor: string | null };
-type Scope = Status | 'archive';
+type Scope = string;
 type RequestError = { failure: unknown; requestLanguage: ReturnType<typeof language> };
 type PageState = { page?: Page; loading: boolean; error?: RequestError };
 type Query = {
   project_id: string;
-  status?: Status;
+  column_id?: string;
   assignee_id?: string | null;
   overdue?: true;
   search?: string;
@@ -61,22 +54,14 @@ type Props = {
   alternateMark: boolean;
   agents: Agent[];
   refresh: number;
+  settings?: BoardStatuses;
+  settingsFailure?: unknown;
+  onReloadColumns: () => void;
+  onColumnsSaved: (settings: BoardStatuses) => void;
   getProjectDialogGeneration: () => number;
-  onOpen: (id: string, requestedTransition?: 'review') => void;
+  onOpen: (id: string, requestedTransition?: BoardColumn) => void;
   onCreate: () => void;
 };
-
-function StatusIcon({ status }: { status: Status }) {
-  const Icon = { todo: CircleDashed, review: Eye, done: CircleCheck };
-  if (status === 'in_progress') return <span className="board-status-icon" data-status={status}>
-    <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
-      <circle cx="9" cy="9" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.45" />
-      <path d="M9 5.5a3.5 3.5 0 0 1 0 7Z" fill="currentColor" />
-    </svg>
-  </span>;
-  const Glyph = Icon[status];
-  return <span className="board-status-icon" data-status={status}><Glyph aria-hidden="true" size={16} /></span>;
-}
 
 function errorText({ failure: error, requestLanguage }: RequestError) {
   const failure = error as { code?: string; message?: string } | null;
@@ -91,7 +76,7 @@ function errorText({ failure: error, requestLanguage }: RequestError) {
   return (requestLanguage === language() && failure.message) || t('Could not complete the action.', 'Не удалось выполнить действие.');
 }
 
-function useTaskPages(query: Query, scopes: Scope[], generation: string) {
+function useTaskPages(query: Query, scopes: Scope[], columns: BoardColumn[], generation: string) {
   const [results, setResults] = useState<{ generation: string; pages: Partial<Record<Scope, PageState>> }>();
   const active = useRef<{ generation: string; pending: Set<Scope> } | null>(null);
 
@@ -111,7 +96,9 @@ function useTaskPages(query: Query, scopes: Scope[], generation: string) {
     try {
       const result = await api<Page>(scope === 'archive' ? 'tasks_list' : 'board_get', {
         ...query,
-        ...(scope === 'archive' ? { archived: true } : { status: scope }),
+        ...(scope === 'archive' ? { archived: true } : {
+          status: columns.find(column => column.id === scope)?.status, column_id: scope,
+        }),
         limit: 25,
         ...(cursor ? { cursor } : {}),
       });
@@ -220,20 +207,22 @@ export default function Board(props: Props) {
   return <ProjectBoard key={props.project.id} {...props} />;
 }
 
-function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialogGeneration, onOpen, onCreate }: Props) {
+function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, onReloadColumns,
+  onColumnsSaved, getProjectDialogGeneration, onOpen, onCreate }: Props) {
   useLanguage();
   const [archive, setArchive] = useState(false);
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [showAssignees, setShowAssignees] = useState(showAssigneesPreference);
   const [assigneeId, setAssigneeId] = useState('');
-  const [status, setStatus] = useState<Status | ''>('');
+  const [columnFilter, setColumnFilter] = useState('');
   const [overdue, setOverdue] = useState(false);
   const [reload, setReload] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ number: number; destination: Status | 'restore' } | null>(null);
+  const [notice, setNotice] = useState<{ number: number; destination: BoardColumn | 'restore' } | null>(null);
   const [actionError, setActionError] = useState<(RequestError & { taskId?: string }) | null>(null);
-  const [dropTarget, setDropTarget] = useState<Status | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [columnsEditor, setColumnsEditor] = useState<'edit' | 'quick'>();
   const dragged = useRef<Task | null>(null);
   const dragBlocked = useRef(false);
   const actionPending = useRef(false);
@@ -246,22 +235,27 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
     ? assigneeId : '';
   const normalizedSearch = search.trim().replace(/^#(?=\d+$)/, '');
   const query: Query = { project_id: project.id };
+  const enabled = settings?.columns.filter(column => column.enabled) ?? [];
+  const status = enabled.some(column => column.id === columnFilter) ? columnFilter : '';
+  const nameOf = (column: BoardColumn) => columnLabel(column, settings?.defaults ?? []);
+  const defaultTodo = defaultColumn(enabled, 'todo');
   if (selectedAssignee) query.assignee_id = selectedAssignee === 'unassigned' ? null : selectedAssignee;
   if (appliedSearch) query.search = appliedSearch;
   if (!archive && overdue) query.overdue = true;
-  if (archive && status) query.status = status;
+  if (archive && status) query.column_id = status;
   const filtered = !!(selectedAssignee || status || appliedSearch || query.overdue);
-  const columns = statuses.filter(column => !status || column === status);
-  const scopes: Scope[] = archive ? ['archive'] : columns;
-  const generation = JSON.stringify([refresh, reload, project.archived, query, scopes]);
-  const { pages, load } = useTaskPages(query, scopes, generation);
-  const empty = scopes.every(scope => {
+  const columns = enabled.filter(column => !status || column.id === status);
+  const scopes: Scope[] = !settings ? [] : archive ? ['archive'] : columns.map(column => column.id);
+  const generation = JSON.stringify([refresh, reload, project.archived, settings?.version, query, scopes]);
+  const { pages, load } = useTaskPages(query, scopes, columns, generation);
+  const empty = scopes.length > 0 && scopes.every(scope => {
     const state = pages[scope];
     return !state?.loading && !state?.error && state?.page?.next_cursor === null && state.page.items.length === 0;
   });
   const loaded = scopes.reduce((total, scope) => total + (pages[scope]?.page?.items.length ?? 0), 0);
   const partial = scopes.some(scope => pages[scope]?.page?.next_cursor);
-  const fullyLoaded = scopes.every(scope => pages[scope]?.page && !pages[scope]?.error);
+  const fullyLoaded = scopes.length > 0 && scopes.every(scope => pages[scope]?.page && !pages[scope]?.error);
+  const addColumn = !project.archived && !archive && !status;
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -286,7 +280,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
     return () => { current.current = null; };
   }, []);
 
-  function openTask(taskId: string, requestedTransition?: 'review') {
+  function openTask(taskId: string, requestedTransition?: BoardColumn) {
     modalGeneration.current += 1;
     onOpen(taskId, requestedTransition);
   }
@@ -296,8 +290,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
     onCreate();
   }
 
-  async function changeTask(task: Task, destination: Status | 'restore') {
-    if (project.archived || actionPending.current || task.status === destination) return;
+  async function changeTask(task: Task, destination: BoardColumn | 'restore') {
+    if (project.archived || actionPending.current
+      || (destination !== 'restore' && (task.column_id ?? task.status) === destination.id)) return;
     const scope = current.current;
     const modalAtStart = modalGeneration.current;
     const origin = document.activeElement;
@@ -308,7 +303,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
     setActionError(null);
     let requestLanguage = language();
     try {
-      if (destination === 'review') {
+      if (destination !== 'restore' && destination.status === 'review' && task.status !== 'review') {
         const projectDialogAtStart = getProjectDialogGeneration();
         const { terms } = await api<{ terms: { criteria: { id: string }[] } }>('task_get', {
           project_id: project.id,
@@ -322,11 +317,12 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
       }
       requestLanguage = language();
       if (destination === 'restore') await api('task_archive', { ...args, archived: false });
-      else await api('task_move', { ...args, status: destination });
+      else await api('task_move', { ...args, status: destination.status, column_id: destination.id });
       if (current.current !== scope) return;
       setNotice({ number: task.number, destination });
     } catch (failure) {
       if (current.current !== scope) return;
+      if ((failure as { details?: { field?: string } } | null)?.details?.field === 'column_id') onReloadColumns();
       setActionError({
         failure,
         requestLanguage,
@@ -350,7 +346,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
     setSearch('');
     setAppliedSearch('');
     setAssigneeId('');
-    setStatus('');
+    setColumnFilter('');
     setOverdue(false);
   }
 
@@ -422,7 +418,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
             <label className="board-search">
               <span className="board-sr-only">{t('Search tasks', 'Поиск задач')}</span>
               <Search aria-hidden="true" size={14} />
-              <Input ref={searchField} type="search" placeholder={t('Search tasks…', 'Поиск задач…')} value={search}
+              <Input ref={searchField} type="search" placeholder={t('Search…', 'Поиск…')} value={search}
                 aria-keyshortcuts="/" autoComplete="off" onChange={event => setSearch(event.target.value)}
                 onKeyDown={event => {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) setAppliedSearch(normalizedSearch);
@@ -437,9 +433,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
               </PopoverTrigger>
               <PopoverContent align="end" className="board-filter-panel" aria-label={t('Task filters', 'Фильтры задач')}>
                 <label className="board-filter-field">{t('Status', 'Статус')}
-                  <select className="field" value={status} onChange={event => setStatus(event.target.value as Status | '')}>
+                   <select className="field" value={status} onChange={event => setColumnFilter(event.target.value)}>
                     <option value="">{t('All statuses', 'Все статусы')}</option>
-                    {statuses.map(item => <option key={item} value={item}>{statusLabel(item)}</option>)}
+                     {enabled.map(item => <option key={item.id} value={item.id}>{nameOf(item)}</option>)}
                   </select>
                 </label>
                 {showAssignees && (
@@ -472,6 +468,12 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
                 </DropdownMenuCheckboxItem>
               </DropdownMenuContent>
             </DropdownMenu>
+            {!project.archived && <Button variant="outline" onClick={() => {
+              modalGeneration.current += 1;
+              setColumnsEditor('edit');
+            }}>
+              <Columns2 aria-hidden="true" /> {t('Columns', 'Колонки')}
+            </Button>}
           </div>
         </div>
       </header>
@@ -479,8 +481,8 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
       <div className="board-feedback" aria-live="polite" role="status">
         {notice && (notice.destination === 'restore'
           ? t(`Task #${notice.number} restored`, `Задача #${notice.number} восстановлена`)
-          : t(`Task #${notice.number} moved to “${statusLabel(notice.destination)}”`,
-            `Задача #${notice.number} перемещена в колонку «${statusLabel(notice.destination)}»`))}
+          : t(`Task #${notice.number} moved to “${nameOf(notice.destination)}”`,
+            `Задача #${notice.number} перемещена в колонку «${nameOf(notice.destination)}»`))}
       </div>
       {actionError && (
         <div className="board-action-error">
@@ -502,7 +504,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
         <p>{project.archived ? t('This project has no active tasks.', 'В этом проекте нет активных задач.')
           : t('Create the first task for this project.', 'Создайте первую задачу для этого проекта.')}</p>
       </div>}
-      {archive ? (
+       {!settings ? <PageControls state={settingsFailure == null ? undefined : {
+         loading: false, error: { failure: settingsFailure, requestLanguage: language() },
+       }} onLoad={onReloadColumns} /> : archive ? (
         <section className="board-archive" aria-label={t('Task archive', 'Архив задач')}>
           <div className="board-archive-heading">
             <h2>{t('Task archive', 'Архив задач')}</h2>
@@ -510,14 +514,16 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
           </div>
           {!!pages.archive?.page?.items.length && (
             <ul className="board-archive-list" role="list">
-              {pages.archive.page.items.map(task => (
+              {pages.archive.page.items.map(task => {
+                const column = settings.columns.find(item => item.id === (task.column_id ?? task.status));
+                return (
                 <li key={task.id} className="board-archive-row">
                   <div className="board-archive-details">
                     <TaskDetails task={task} assignee={assignee(task)} onOpen={() => openTask(task.id)} />
                   </div>
                   <span className="board-archive-status" data-status={task.status}>
-                    <StatusIcon status={task.status} />
-                    {statusLabel(task.status)}
+                    {column && <ColumnIcon icon={column.icon} color={column.color} />}
+                    <span title={column && nameOf(column)}>{column ? nameOf(column) : behaviorLabel(task.status)}</span>
                   </span>
                   {!project.archived && (
                      <Button variant="outline" disabled={!!pending} onClick={() => void changeTask(task, 'restore')}>
@@ -525,30 +531,34 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
                      </Button>
                   )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
           <PageControls state={pages.archive} onLoad={cursor => void load('archive', cursor)} />
           {emptyState}
         </section>
       ) : empty && filtered ? emptyState : (
-        <div className="board-columns" data-single={columns.length === 1}>
+        <div className="board-columns" data-single={columns.length === 1 && !addColumn} data-add={addColumn}
+          style={{ '--board-column-count': columns.length } as CSSProperties}>
           {columns.map(column => {
-            const state = pages[column];
+            const state = pages[column.id];
             const items = state?.page?.items ?? [];
-            const label = statusLabel(column);
+            const label = nameOf(column);
             return (
-              <section key={column} aria-label={label} className="board-column" data-status={column}
-                data-drop-target={dropTarget === column}
+              <section key={column.id} aria-label={label} className="board-column" data-status={column.status}
+                style={{ '--board-column-color': column.color } as CSSProperties}
+                data-drop-target={dropTarget === column.id}
                 onDragOver={event => {
-                  if (project.archived || !dragged.current || dragged.current.status === column || actionPending.current) return;
+                  if (project.archived || !dragged.current
+                    || (dragged.current.column_id ?? dragged.current.status) === column.id || actionPending.current) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = 'move';
-                  setDropTarget(column);
+                  setDropTarget(column.id);
                 }}
                 onDragLeave={event => {
                   if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-                  setDropTarget(target => target === column ? null : target);
+                  setDropTarget(target => target === column.id ? null : target);
                 }}
                 onDrop={event => {
                   if (!dragged.current) return;
@@ -558,12 +568,12 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
                   void changeTask(task, column);
                 }}>
                 <header className="board-column-heading">
-                  <StatusIcon status={column} />
-                  <h2>{label}</h2>
+                  <ColumnIcon icon={column.icon} color={column.color} />
+                  <h2 title={label}>{label}</h2>
                   <span className="board-count" aria-label={state?.page ? t(`Tasks loaded: ${items.length}`, `Загружено задач: ${items.length}`) : undefined}>
                     {state?.page ? `${items.length}${state.page.next_cursor ? '+' : ''}` : '—'}
                   </span>
-                  {column === 'todo' && !project.archived && <Button variant="ghost" size="icon"
+                  {column.id === defaultTodo?.id && !project.archived && <Button variant="ghost" size="icon"
                     className="board-column-add" onClick={createTask} title={t('Add task', 'Добавить задачу')}
                     aria-label={t(`Add task to ${label}`, `Добавить задачу в колонку «${label}»`)}>
                     <Plus aria-hidden="true" />
@@ -597,9 +607,9 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
                            </DropdownMenuTrigger>
                            <DropdownMenuContent align="end">
                              <DropdownMenuLabel>{t('Move to', 'Переместить в')}</DropdownMenuLabel>
-                             {statuses.filter(item => item !== task.status).map(item => (
-                               <DropdownMenuItem key={item} onSelect={() => void changeTask(task, item)}>
-                                 <StatusIcon status={item} /> {statusLabel(item)}
+                              {enabled.filter(item => item.id !== (task.column_id ?? task.status)).map(item => (
+                                <DropdownMenuItem key={item.id} onSelect={() => void changeTask(task, item)}>
+                                  <ColumnIcon icon={item.icon} color={item.color} /> <span className="board-move-label">{nameOf(item)}</span>
                                </DropdownMenuItem>
                              ))}
                            </DropdownMenuContent>
@@ -611,10 +621,15 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
                 {!items.length && state?.page && <div className="board-column-empty">
                   {t('No tasks', 'Нет задач')}
                 </div>}
-                <PageControls state={state} onLoad={cursor => void load(column, cursor)} />
+                <PageControls state={state} onLoad={cursor => void load(column.id, cursor)} />
               </section>
             );
           })}
+          {addColumn && <Button variant="outline" className="board-add-column"
+            aria-label={t('+ Column', '+ Колонка')} onClick={() => {
+              modalGeneration.current += 1;
+              setColumnsEditor('quick');
+            }}><Plus aria-hidden="true" /> {t('Column', 'Колонка')}</Button>}
         </div>
       )}
       </div>
@@ -624,6 +639,8 @@ function ProjectBoard({ project, alternateMark, agents, refresh, getProjectDialo
           {t(`${loaded}${partial ? '+' : ''} ${loaded === 1 && !partial ? 'task' : 'tasks'}`, `Задач: ${loaded}${partial ? '+' : ''}`)}
         </span>}
       </footer>
+      {columnsEditor && <BoardColumns project={project} quick={columnsEditor === 'quick'}
+        onClose={() => setColumnsEditor(undefined)} onSaved={onColumnsSaved} onReloaded={onColumnsSaved} />}
     </section>
   );
 }
