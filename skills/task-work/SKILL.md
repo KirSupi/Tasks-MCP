@@ -170,14 +170,15 @@ Claiming assigns and starts the task atomically. Both examples lead to
 `in_progress` at version 2. No second move is needed.
 
 **Already in progress:** resume only your own task. If another agent won
-the claim, reread the task and choose another or ask the admin to reassign
-it. Archives are read-only. You can comment on an unarchived `done` task.
-Only an admin can close, reopen, or reassign tasks.
+the claim, reread the task and choose another or ask a project participant
+to reassign it. People can assign open tasks to eligible people or agents.
+Only the project owner or administrator can close or reopen work.
+Archives are read-only. Use plain text to comment on an unarchived `done` task.
 
 ## 3. Confirm the acceptance criteria and scope
 
 Follow existing terms. If `locked_by_admin` is true, propose changes in
-`comment_add`. Only an admin can edit locked terms. For your own active,
+`comment_add`. Only the project owner or administrator can edit locked terms. For your own active,
 open task with unlocked terms, send the **entire agreed set**:
 
 ```text
@@ -283,7 +284,7 @@ and assignee unchanged.
 
 After a pause, reread the task and discussion and perform the next check.
 In this example the empty file triggers an error. Record the actual result
-before handing the work to the admin:
+before submitting the work for review:
 
 ```text
 handoff_add({
@@ -363,7 +364,7 @@ When `isError` is true, inspect `error.code` and `error.details`:
 
 - `conflict`: reread `task_get`, explain what changed, and reconcile the
   checks with the current terms. Never substitute a newer version blindly
-  or overwrite admin edits. If submission already succeeded, inspect
+  or overwrite someone else's edits. If submission already succeeded, inspect
   `latest_review`.
 - `validation`: correct missing, duplicate, or unrelated criterion IDs
   and missing notes. The server checks the task version before checking
@@ -388,7 +389,7 @@ task_move({
 })
 ```
 
-If the admin already moved it back, resume directly. Address the feedback
+If the task is already back in progress, resume directly. Address the feedback
 and rerun the checks. A mismatch between `latest_review.terms_revision`
 and `terms.revision` means the report is stale. Earlier reports appear in
 the `review` field of `history_list` transitions.
@@ -396,4 +397,5 @@ the `review` field of `history_list` transitions.
 Setting `review` again while already there does not create a new report.
 Resubmit from `in_progress` with the current version and a complete report.
 Tell the user the task number, status, results, and outstanding issues.
-`review` means the admin has the submission; it does not mean `done`.
+Entering `review` notifies your human owner and, if different, the project
+owner. It does not mean `done`.
