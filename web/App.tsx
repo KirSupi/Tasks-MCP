@@ -21,6 +21,7 @@ import { api, ApiError, authStatus, bindActor, onSessionExpired, sessionLogin, s
 import type { Project } from "./api.js";
 import { t, useLanguage } from "./i18n.js";
 import { setWorkspaceTheme } from "./lib/appearance.js";
+import { qualifiedName } from "./lib/display-name.js";
 
 const icons = {
   board: Columns2, inbox: InboxIcon, projects: Folder, settings: SettingsIcon, people: Users, agents: Bot,
@@ -144,8 +145,8 @@ function FirstProject({ onCreated }: { onCreated: (project: Project) => void }) 
   </section>;
 }
 
-function ProjectDialog({ editor, onClose, onSaved }: {
-  editor: ProjectEditor; onClose: () => void; onSaved: (project: Project) => void;
+function ProjectDialog({ editor, projects, onClose, onSaved }: {
+  editor: ProjectEditor; projects: Project[]; onClose: () => void; onSaved: (project: Project) => void;
 }) {
   const origin = useRef(document.activeElement);
   const request = useRef<{ name: string; id: string } | null>(null);
@@ -153,6 +154,7 @@ function ProjectDialog({ editor, onClose, onSaved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const editingName = editor.action === "create" || editor.action === "rename";
+  const displayName = editor.action === "create" ? "" : qualifiedName(editor.project, projects);
   const title = {
     create: t("New project", "Новый проект"),
     rename: t("Rename project", "Переименовать проект"),
@@ -200,9 +202,9 @@ function ProjectDialog({ editor, onClose, onSaved }: {
         <Input value={name} onChange={event => setName(event.target.value)} placeholder={t("For example, Website redesign", "Например, Редизайн сайта")} maxLength={200} required autoFocus />
       </label> : <DialogDescription id="project-dialog-description" className="muted">
         {editor.action === "archive"
-          ? t(`“${editor.project.name}” will remain available in read-only mode. You can restore it from the archive.`,
-            `«${editor.project.name}» останется доступен для чтения. Вернуть проект в работу можно из архива.`)
-          : t(`“${editor.project.name}” will be available for work again.`, `«${editor.project.name}» снова будет доступен для работы.`)}
+          ? t(`“${displayName}” will remain available in read-only mode. You can restore it from the archive.`,
+            `«${displayName}» останется доступен для чтения. Вернуть проект в работу можно из архива.`)
+          : t(`“${displayName}” will be available for work again.`, `«${displayName}» снова будет доступен для работы.`)}
       </DialogDescription>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row shell-dialog-actions">
@@ -231,18 +233,20 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit, directory, onAcces
       {items.length === 0 && <p className="shell-surface muted shell-list-empty">{empty}</p>}
       {items.map(project => {
         const access = directory[project.id];
+        const displayName = qualifiedName(project, projects);
         return <article className="shell-surface shell-project-item" key={project.id}>
         <ProjectMark alternate={project.id !== selectedId} />
         <div className="shell-project-name">
-          <h3><a href="#board" onClick={event => { event.preventDefault(); onOpen(project.id); }}>{project.name}</a></h3>
+          <h3><a href="#board" onClick={event => { event.preventDefault(); onOpen(project.id); }}>{displayName}</a></h3>
           {project.archived && <span className="shell-status"><Archive aria-hidden="true" />{t("Read-only", "Только чтение")}</span>}
           {!project.archived && project.id === selectedId && <span className="shell-status" data-tone="accent"><CircleCheck aria-hidden="true" />{t("Current project", "Текущий проект")}</span>}
-          {access && <p className="project-owner muted">{t("Owner:", "Владелец:")} {access.owner.name}</p>}
+          {access && <p className="project-owner muted">{t("Owner:", "Владелец:")} {qualifiedName(access.owner, access.participants.filter(actor => actor.role !== "agent"))}</p>}
         </div>
         <div className="project-row-actions">
           {access?.capabilities.manage_members && <Button variant="outline" onClick={() => onAccess(project.id)}>{t("Manage access", "Настроить доступ")}</Button>}
-          {project.archived ? access?.capabilities.archive_project && <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}>{t("Restore", "Восстановить")}</Button> :
-            (access?.capabilities.rename_project || access?.capabilities.archive_project) && <ProjectActions project={project} access={access} onEdit={onEdit} />}
+          {project.archived ? access?.capabilities.archive_project && <Button variant="outline" onClick={() => onEdit({ action: "restore", project })}
+            aria-label={displayName !== project.name ? t(`Restore ${displayName}`, `Восстановить ${displayName}`) : undefined}>{t("Restore", "Восстановить")}</Button> :
+            (access?.capabilities.rename_project || access?.capabilities.archive_project) && <ProjectActions project={project} displayName={displayName} access={access} onEdit={onEdit} />}
         </div>
       </article>;
       })}
@@ -255,13 +259,15 @@ function ProjectsPage({ projects, selectedId, onOpen, onEdit, directory, onAcces
   </div>;
 }
 
-function ProjectActions({ project, access, onEdit }: { project: Project; access: ProjectAccess; onEdit: (editor: ProjectEditor) => void }) {
+function ProjectActions({ project, displayName, access, onEdit }: {
+  project: Project; displayName: string; access: ProjectAccess; onEdit: (editor: ProjectEditor) => void;
+}) {
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef<"rename" | "archive" | null>(null);
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button ref={trigger} variant="ghost" size="icon"
-        aria-label={t(`Actions for project “${project.name}”`, `Действия проекта «${project.name}»`)}
+        aria-label={t(`Actions for project “${displayName}”`, `Действия проекта «${displayName}»`)}
         title={t("Project actions", "Действия проекта")}>
         <Ellipsis aria-hidden="true" />
       </Button>
@@ -902,7 +908,7 @@ export default function App() {
         </div>}
       </main>
     </div>
-    {editor && <ProjectDialog editor={editor} onClose={() => editProject(null)}
+    {editor && <ProjectDialog editor={editor} projects={projects} onClose={() => editProject(null)}
       onSaved={saved => savedProject(saved, editor.action === "create")} />}
     {accessProject && accessDialog && <ProjectAccessDialog key={accessProject.id} project={accessProject} access={accessDialog}
       people={identity.role === "admin" ? people : []} onClose={() => setAccessId(null)} onChanged={value => {

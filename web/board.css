@@ -330,6 +330,8 @@
   background: var(--unread-surface);
 }
 
+.board-filter-participant-id { overflow-wrap: anywhere; }
+
 @media (pointer: coarse), (max-width: 540px) {
   .board-card .board-assignment-trigger { min-height: 40px; }
 }

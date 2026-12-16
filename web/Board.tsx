@@ -4,7 +4,7 @@ import { Archive, CalendarDays, Columns2, Ellipsis, Filter, Plus, Search, Slider
 import type { BoardColumn, BoardStatuses, Person, ProjectAccess, TaskStatus } from '../src/contracts.js';
 import { api, ApiError, toLocal } from './api.js';
 import type { Project } from './api.js';
-import { AssigneeMark, AssigneePicker, assigneeName, participantName } from './AssigneePicker.js';
+import { AssigneeMark, AssigneePicker, assigneeName, participantCollisionId, participantName } from './AssigneePicker.js';
 import BoardColumns from './BoardColumns.js';
 import { behaviorLabel, columnLabel, ColumnIcon, defaultColumn } from './board-statuses.js';
 import { Button } from './components/ui/button.js';
@@ -233,6 +233,8 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
   const searchField = useRef<HTMLInputElement>(null);
   const boardScroll = useRef<HTMLDivElement>(null);
   const participants = access?.participants ?? [];
+  const filterParticipant = participants.find(actor => actor.id === assigneeId);
+  const filterParticipantId = filterParticipant ? participantCollisionId(filterParticipant, participants) : null;
   const capabilities = access?.capabilities;
   const canViewArchive = !!capabilities?.archive_tasks;
   const archive = canViewArchive && archiveRequested;
@@ -490,13 +492,14 @@ function ProjectBoard({ project, alternateMark, identity, access, refresh, setti
                       <option value="unassigned">{t('Unassigned', 'Не назначен')}</option>
                        <optgroup label={t('People', 'Люди')}>
                          {participants.filter(actor => actor.role !== 'agent').map(actor => <option key={actor.id} value={actor.id}>
-                           {actor.id === identity.id ? t(`Me · ${actor.name}`, `Я · ${actor.name}`) : actor.name}
+                            {actor.id === identity.id && `${t('Me', 'Я')} · `}{participantName(actor, participants)}
                          </option>)}
                        </optgroup>
                        <optgroup label={t('AI agents', 'ИИ-агенты')}>
-                         {participants.filter(actor => actor.role === 'agent').map(actor => <option key={actor.id} value={actor.id}>{participantName(actor)}</option>)}
+                          {participants.filter(actor => actor.role === 'agent').map(actor => <option key={actor.id} value={actor.id}>{participantName(actor, participants)}</option>)}
                        </optgroup>
-                    </select>
+                     </select>
+                    {filterParticipantId && <small className="muted board-filter-participant-id" aria-hidden="true">{filterParticipantId}</small>}
                   </label>
                 )}
                 {!archive && <label className="board-overdue">

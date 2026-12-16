@@ -5,7 +5,7 @@ import Markdown from 'react-markdown';
 import type { BoardColumn, BoardStatuses, Person, Principal, ProjectAccess, TaskStatus } from '../src/contracts.js';
 import { api, ApiError, fromLocal, toLocal, uuid } from './api.js';
 import type { Project } from './api.js';
-import { AssigneeMark, AssigneePicker, assigneeName, type Participant } from './AssigneePicker.js';
+import { AssigneeMark, AssigneePicker, assigneeName, participantName, type Participant } from './AssigneePicker.js';
 import { behaviorLabel, columnLabel, ColumnIcon } from './board-statuses.js';
 import { useChangeTarget } from './ChangeTarget.js';
 import Collaboration from './Collaboration.js';
@@ -488,9 +488,10 @@ function TaskCardDialog({ project, identity, access, taskId, requestedTransition
   const priorities = priorityLabels();
   const outcomes = outcomeLabels();
   const tabs = tabLabels();
+  const knownActors = [...new Map([...(access?.authors ?? []), ...participants].map(actor => [actor.id, actor])).values()];
   const authorName = (author: Author) => {
-    const entry = participants.find(actor => actor.id === author.id) ?? access?.authors.find(actor => actor.id === author.id);
-    if (entry) return 'owner' in entry && entry.owner ? `${entry.name} · ${entry.owner.name}` : entry.name;
+    const entry = knownActors.find(actor => actor.id === author.id);
+    if (entry) return participantName(entry, knownActors);
     if (author.id === identity.id) return identity.name;
     const id = author.id.slice(0, 8);
     return author.role === 'agent' ? t(`Agent ${id}`, `Агент ${id}`) : t(`Person ${id}`, `Человек ${id}`);

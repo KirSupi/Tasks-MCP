@@ -8,6 +8,7 @@ import { Button } from './components/ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './components/ui/dialog.js';
 import { Input } from './components/ui/input.js';
 import { language, locale, t } from './i18n.js';
+import { qualifiedName } from './lib/display-name.js';
 import './settings.css';
 
 type Props = { projects: Project[]; onChanged: () => void; people: Person[]; identity: Person; authEnabled: boolean; agents: ManagedAgent[] };
@@ -28,13 +29,8 @@ function keyDate(iso: string) {
     : new Date(`${local}Z`).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 }
 
-function qualifiedPerson(person: Person, people: Person[]) {
-  return people.some(other => other.id !== person.id && other.name === person.name)
-    ? `${person.name} · ${person.id}` : person.name;
-}
-
 function qualifiedAgent(agent: ManagedAgent, agents: ManagedAgent[], people: Person[]) {
-  const name = `${agent.name} · ${qualifiedPerson(agent.owner, people)}`;
+  const name = `${agent.name} · ${qualifiedName(agent.owner, people)}`;
   return agents.some(other => other.id !== agent.id && other.name === agent.name) ? `${name} · ${agent.id}` : name;
 }
 
@@ -68,12 +64,12 @@ function OwnerSelect({ people, identity, value, onChange, disabled }: Pick<Props
   const id = useId();
   if (identity.role !== 'admin' || !people.some(person => person.id !== identity.id)) return null;
   const selected = people.find(person => person.id === value);
-  const ambiguous = selected && qualifiedPerson(selected, people) !== selected.name;
+  const ambiguous = selected && qualifiedName(selected, people) !== selected.name;
   return <div className="workspace-admin-field">
     <label htmlFor={id}>{t('Agent owner', 'Владелец агента')}</label>
     <select id={id} className="ui-input" value={value} onChange={event => onChange(event.target.value)} disabled={disabled}
       aria-describedby={ambiguous ? `${id}-identity` : undefined}>
-      {people.map(person => <option key={person.id} value={person.id}>{qualifiedPerson(person, people)}</option>)}
+      {people.map(person => <option key={person.id} value={person.id}>{qualifiedName(person, people)}</option>)}
     </select>
     {ambiguous && <small id={`${id}-identity`} className="muted">{t('Account ID:', 'ID учётной записи:')} <code>{selected.id}</code></small>}
   </div>;
@@ -99,7 +95,7 @@ function GrantFields({ projects, mode, selected, disabled, onMode, onSelection }
           <input type="checkbox" checked={selected.includes(project.id)} onChange={event => {
             onSelection(event.target.checked ? [...selected, project.id] : selected.filter(id => id !== project.id));
           }}/>
-          <span>{project.name}{project.archived && <small className="muted">{t(' · archived', ' · архив')}</small>}</span>
+          <span>{qualifiedName(project, projects)}{project.archived && <small className="muted">{t(' · archived', ' · архив')}</small>}</span>
         </label>)}
       </fieldset>}
   </>;
@@ -183,7 +179,11 @@ function AgentAccess({ agent, agentLabel, ownerLabel, projects, onChanged, conne
   const selected = draft ?? original;
   const changed = mode !== baseline?.grant_mode || selected.length !== original.length || selected.some(id => !original.includes(id));
   const removed = mode === 'selected' ? (baseline?.project_ids ?? []).filter(id => !selected.includes(id)) : [];
-  const projectName = (id: string) => (projects.find(project => project.id === id) ?? latestProjects.find(project => project.id === id))?.name ?? id;
+  const knownProjects = [...new Map([...latestProjects, ...projects].map(project => [project.id, project])).values()];
+  const projectName = (id: string) => {
+    const project = knownProjects.find(item => item.id === id);
+    return project ? qualifiedName(project, knownProjects) : id;
+  };
   const removedNames = removed.map(projectName).join(', ');
 
   useEffect(() => { setSaved(null); }, [agent.project_ids]);
@@ -507,7 +507,7 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
       {agents.length === 0 ? <p className="muted">{t('No agents yet', 'Агентов пока нет')}</p>
         : <ul className="workspace-admin-list">
           {agents.map(agent => <AgentAccess key={agent.id} agent={agent} projects={available(agent.owner.id)}
-            agentLabel={qualifiedAgent(agent, agents, people)} ownerLabel={qualifiedPerson(agent.owner, people)}
+            agentLabel={qualifiedAgent(agent, agents, people)} ownerLabel={qualifiedName(agent.owner, people)}
             connections={connections.filter(connection => connection.agent_id === agent.id)} onChanged={refresh}/>)}
         </ul>}
       {error && !dialog && <p className="error" role="alert">{errorMessage(error)}</p>}
@@ -530,7 +530,7 @@ export function AgentSettings({ projects, agents, people, identity, authEnabled,
         </div>
       </form>
     </Modal>}
-    {secret && <SecretDialog connection secret={secret} subject={qualifiedPerson(secret.owner, people)}
+    {secret && <SecretDialog connection secret={secret} subject={qualifiedName(secret.owner, people)}
       onClose={() => setSecret(null)} returnFocus={() => trigger.current}/>}
   </section>;
 }
@@ -564,7 +564,7 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
   function ownerName(principal: Principal) {
     const agent = agents.find(item => item.id === principal.id);
     const person = principal.id === identity.id ? identity : people.find(item => item.id === principal.id);
-    return agent ? qualifiedAgent(agent, agents, people) : person ? qualifiedPerson(person, people) : principal.id;
+    return agent ? qualifiedAgent(agent, agents, people) : person ? qualifiedName(person, people) : principal.id;
   }
 
   useEffect(() => {
@@ -679,7 +679,7 @@ function Security({ agents, people, identity, authEnabled, onChanged }: Omit<Pro
              <option value="">{t('My account', 'Моя учётная запись')}</option>
              {!owner && <option value={ownerId} disabled>{t('Account unavailable', 'Учётная запись недоступна')} · {ownerId}</option>}
              {otherPeople.length > 0 && <optgroup label={t('People', 'Люди')}>
-               {otherPeople.map(person => <option key={person.id} value={person.id}>{qualifiedPerson(person, people)}</option>)}
+               {otherPeople.map(person => <option key={person.id} value={person.id}>{qualifiedName(person, people)}</option>)}
              </optgroup>}
              {enrolledAgents.length > 0 && <optgroup label={t('AI agents', 'ИИ-агенты')}>
                {enrolledAgents.map(agent => <option key={agent.id} value={agent.id}>{qualifiedAgent(agent, agents, people)}</option>)}

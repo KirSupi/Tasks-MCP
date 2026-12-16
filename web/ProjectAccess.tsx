@@ -4,9 +4,10 @@ import { api } from './api.js';
 import { Button } from './components/ui/button.js';
 import { Input } from './components/ui/input.js';
 import { t } from './i18n.js';
+import { qualifiedName } from './lib/display-name.js';
 import { Modal } from './Settings.js';
 
-type Action = { kind: 'remove' | 'transfer'; id: string; name: string };
+type Action = { kind: 'remove' | 'transfer'; id: string };
 const uuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 
 export default function ProjectAccess({ project, access, people, onChanged, onClose }: {
@@ -20,8 +21,11 @@ export default function ProjectAccess({ project, access, people, onChanged, onCl
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const members = access.participants.filter(person => person.role !== 'agent' && person.id !== access.owner.id);
+  const directory = [...new Map([...people, ...members, access.owner].map(person => [person.id, person])).values()];
   const available = people.filter(person => person.role === 'human' && !access.participants.some(member => member.id === person.id));
-  const candidates = [...new Map([...people, ...members].map(person => [person.id, person])).values()].filter(person => person.id !== access.owner.id);
+  const candidates = directory.filter(person => person.id !== access.owner.id);
+  const targetPerson = confirm && directory.find(person => person.id === confirm.id);
+  const target = targetPerson ? qualifiedName(targetPerson, directory) : confirm?.id;
 
   async function change(kind: 'invite' | Action['kind'], id: string) {
     if (busy) return;
@@ -47,10 +51,10 @@ export default function ProjectAccess({ project, access, people, onChanged, onCl
   return <Modal title={confirm ? confirm.kind === 'remove' ? t('Remove project access?', 'Отозвать доступ к проекту?')
     : t('Transfer project ownership?', 'Передать владение проектом?') : t('Project access', 'Доступ к проекту')}
     description={confirm ? confirm.kind === 'remove'
-      ? t(`${confirm.name} and their agents will lose access. Their assignments and scheduled reminders will be cleared.`,
-        `${confirm.name} и его агенты потеряют доступ. Их назначения и запланированные напоминания будут удалены.`)
-      : t(`${confirm.name} will become the owner of ${project.name}. The previous owner keeps access as a member.`,
-        `${confirm.name} станет владельцем проекта «${project.name}». Прежний владелец сохранит доступ как участник.`)
+      ? t(`${target} and their agents will lose access. Their assignments and scheduled reminders will be cleared.`,
+        `${target} и его агенты потеряют доступ. Их назначения и запланированные напоминания будут удалены.`)
+      : t(`${target} will become the owner of ${project.name}. The previous owner keeps access as a member.`,
+        `${target} станет владельцем проекта «${project.name}». Прежний владелец сохранит доступ как участник.`)
       : project.name}
     onClose={() => { if (confirm) { setConfirm(null); setError(''); } else onClose(); }}
     busy={busy} returnFocus={() => origin.current instanceof HTMLElement ? origin.current : null}>
@@ -61,15 +65,18 @@ export default function ProjectAccess({ project, access, people, onChanged, onCl
       </Button>
     </div> : <>
       <div className="stack">
-        <p><span className="muted">{t('Owner:', 'Владелец:')}</span> <strong>{access.owner.name}</strong></p>
+        <p><span className="muted">{t('Owner:', 'Владелец:')}</span> <strong>{qualifiedName(access.owner, directory)}</strong></p>
         <ul className="project-access-members" aria-label={t('Project members', 'Участники проекта')}>
-          {members.map(member => <li key={member.id} className="row shell-spread">
-            <strong>{member.name}</strong>
-            {member.role === 'admin' ? <small className="muted">{t('Administrator', 'Администратор')}</small>
-              : access.capabilities.manage_members && <Button variant="ghost" disabled={busy}
-                onClick={() => { setError(''); setConfirm({ kind: 'remove', id: member.id, name: member.name }); }}
-                aria-label={t(`Remove ${member.name}`, `Исключить: ${member.name}`)}>{t('Remove', 'Исключить')}</Button>}
-          </li>)}
+          {members.map(member => {
+            const name = qualifiedName(member, directory);
+            return <li key={member.id} className="row shell-spread">
+              <strong>{name}</strong>
+              {member.role === 'admin' ? <small className="muted">{t('Administrator', 'Администратор')}</small>
+                : access.capabilities.manage_members && <Button variant="ghost" disabled={busy}
+                  onClick={() => { setError(''); setConfirm({ kind: 'remove', id: member.id }); }}
+                  aria-label={t(`Remove ${name}`, `Исключить: ${name}`)}>{t('Remove', 'Исключить')}</Button>}
+            </li>;
+          })}
         </ul>
       </div>
       {access.capabilities.manage_members && !project.archived && <>
@@ -89,7 +96,7 @@ export default function ProjectAccess({ project, access, people, onChanged, onCl
         <form className="workspace-admin-form" onSubmit={event => {
           event.preventDefault();
           setError('');
-          setConfirm({ kind: 'transfer', id: transfer, name: candidates.find(person => person.id === transfer)?.name ?? transfer });
+          setConfirm({ kind: 'transfer', id: transfer });
         }}>
           <label className="workspace-admin-field">{t('New owner ID', 'ID нового владельца')}
             <Input value={transfer} onChange={event => setTransfer(event.target.value)} pattern={uuidPattern}

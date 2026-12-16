@@ -12,11 +12,21 @@ export type Participant = ProjectAccess['participants'][number];
 export function assigneeName(id: string | null | undefined, participants: Participant[]) {
   if (!id) return t('Unassigned', 'Не назначен');
   const actor = participants.find(item => item.id === id);
-  return actor ? participantName(actor) : t('Unavailable assignee', 'Недоступный исполнитель');
+  return actor ? participantName(actor, participants) : t('Unavailable assignee', 'Недоступный исполнитель');
 }
 
-export function participantName(actor: Participant) {
+function baseParticipantName(actor: Participant) {
   return actor.owner ? `${actor.name} · ${actor.owner.name}` : actor.name;
+}
+
+export function participantCollisionId(actor: Participant, participants: Participant[]) {
+  const label = baseParticipantName(actor);
+  return participants.some(other => other.id !== actor.id && baseParticipantName(other) === label) ? actor.id : null;
+}
+
+export function participantName(actor: Participant, participants: Participant[]) {
+  const id = participantCollisionId(actor, participants);
+  return id ? `${baseParticipantName(actor)} · ${id}` : baseParticipantName(actor);
 }
 
 export function AssigneeMark({ participant }: { participant?: Participant }) {
@@ -37,8 +47,9 @@ export function AssigneePicker({ value, participants, identity, onChange, label,
   const panel = useRef<HTMLDivElement>(null);
   const participant = participants.find(actor => actor.id === value);
   const search = query.trim().toLocaleLowerCase();
-  const visible = participants.filter(actor => participantName(actor).toLocaleLowerCase().includes(search));
+  const visible = participants.filter(actor => participantName(actor, participants).toLocaleLowerCase().includes(search));
   const self = participants.find(actor => actor.id === identity.id);
+  const participantId = participant ? participantCollisionId(participant, participants) : null;
   const qualifiedName = assigneeName(value, participants);
   const accessibleLabel = `${label}: ${qualifiedName}`;
 
@@ -65,16 +76,20 @@ export function AssigneePicker({ value, participants, identity, onChange, label,
     if (!items.length) return null;
     return <div className="assignment-group" role="group" aria-label={title}>
       <p>{title}</p>
-      {items.map(actor => <button type="button" key={actor.id} data-assignment-option="" className="assignment-option"
-        aria-pressed={actor.id === value} onClick={() => choose(actor.id)}>
-        <AssigneeMark participant={actor}/>
-        <span className="assignment-option-name">
-          <strong>{actor.name}</strong>
-          {actor.owner && <small>{t('Owner:', 'Владелец:')} {actor.owner.name}</small>}
-        </span>
-        {actor.role === 'agent' && <Bot size={13} aria-hidden="true"/>}
-        {actor.id === value && <Check size={14} aria-hidden="true"/>}
-      </button>)}
+      {items.map(actor => {
+        const id = participantCollisionId(actor, participants);
+        return <button type="button" key={actor.id} data-assignment-option="" className="assignment-option"
+          aria-pressed={actor.id === value} onClick={() => choose(actor.id)}>
+          <AssigneeMark participant={actor}/>
+          <span className="assignment-option-name">
+            <strong>{actor.name}</strong>
+            {actor.owner && <small>{t('Owner:', 'Владелец:')} {actor.owner.name}</small>}
+            {id && <small>{id}</small>}
+          </span>
+          {actor.role === 'agent' && <Bot size={13} aria-hidden="true"/>}
+          {actor.id === value && <Check size={14} aria-hidden="true"/>}
+        </button>;
+      })}
     </div>;
   }
 
@@ -86,6 +101,7 @@ export function AssigneePicker({ value, participants, identity, onChange, label,
         <span className="assignment-trigger-copy">
           <span>{participant?.name ?? qualifiedName}</span>
           {participant?.owner && <small>{t('Owner:', 'Владелец:')} {participant.owner.name}</small>}
+          {participantId && <small>{participantId}</small>}
         </span>
       </Button>
     </PopoverTrigger>

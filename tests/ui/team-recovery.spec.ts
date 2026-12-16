@@ -137,6 +137,68 @@ test('project owner can remove, invite by ID, and transfer ownership @roles', as
   await expect(row.getByRole('button', { name: 'Manage access' })).toBeVisible();
 });
 
+test('project access removes and promotes the intended person among duplicate names @project-name-collision', async ({
+  page, request, baseURL, teamData: { adminKey, alice, bob, team },
+}) => {
+  const loginResponse = await request.post('/api/v1/session', {
+    headers: { Origin: baseURL!, Authorization: `Bearer ${adminKey}` },
+  });
+  expect(loginResponse.ok()).toBe(true);
+  const duplicate = await operation<OperationResult<'person_create'>>(request, baseURL!, 'person_create', { name: bob.person.name });
+  const scope = { project_id: team.id };
+  await operation(request, baseURL!, 'project_member_set', { ...scope, person_id: duplicate.person.id, enabled: true });
+  await login(page, alice.key.secret);
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  await page.getByRole('article').filter({ has: page.getByRole('link', { name: team.name }) })
+    .getByRole('button', { name: 'Manage access' }).click();
+  const access = page.getByRole('dialog', { name: 'Project access', exact: true });
+  const members = access.getByRole('list', { name: 'Project members' });
+  for (const id of [bob.person.id, duplicate.person.id]) {
+    await expect(members.getByText(new RegExp(`Bob Vale.*${id}`))).toBeVisible();
+  }
+  await members.getByRole('button', { name: new RegExp(`Remove Bob Vale.*${duplicate.person.id}`) }).click();
+  const removal = page.getByRole('dialog', { name: 'Remove project access?' });
+  await expect(removal).toHaveAccessibleDescription(new RegExp(duplicate.person.id));
+  await removal.getByRole('button', { name: 'Remove access', exact: true }).click();
+  await expect(access.getByRole('status')).toContainText('Project access updated');
+  const afterRemoval = await operation<OperationResult<'project_access_get'>>(request, baseURL!, 'project_access_get', scope);
+  expect(afterRemoval.participants.map(person => person.id)).toContain(bob.person.id);
+  expect(afterRemoval.participants.map(person => person.id)).not.toContain(duplicate.person.id);
+  await access.getByRole('textbox', { name: 'Invite by person ID' }).fill(duplicate.person.id);
+  await access.getByRole('button', { name: 'Add member' }).click();
+  const owners = access.getByRole('combobox', { name: 'Or choose the new owner' });
+  await expect(owners.getByRole('option', { name: new RegExp(`Bob Vale.*${duplicate.person.id}`) })).toHaveCount(1);
+  await owners.selectOption(duplicate.person.id);
+  await access.getByRole('button', { name: 'Transfer ownership' }).click();
+  const transfer = page.getByRole('dialog', { name: 'Transfer project ownership?' });
+  await expect(transfer).toHaveAccessibleDescription(new RegExp(duplicate.person.id));
+  await transfer.getByRole('button', { name: 'Transfer ownership' }).click();
+  await expect(access.getByText(new RegExp(`Owner: Bob Vale.*${duplicate.person.id}`))).toBeVisible();
+  const afterTransfer = await operation<OperationResult<'project_access_get'>>(request, baseURL!, 'project_access_get', scope);
+  expect(afterTransfer.owner.id).toBe(duplicate.person.id);
+  expect(afterTransfer.participants.map(person => person.id)).toContain(bob.person.id);
+});
+
+test('archive confirmation distinguishes projects with the same name @project-name-collision', async ({
+  page, request, baseURL, teamData: { alice, team },
+}) => {
+  const duplicate = await operation<OperationResult<'project_create'>>(request, baseURL!, 'project_create', {
+    name: team.name, request_id: randomUUID(),
+  });
+  await login(page, alice.key.secret);
+  await page.getByRole('link', { name: 'Projects', exact: true }).click();
+  const target = page.getByRole('button', { name: new RegExp(`Actions for project.*${duplicate.id}`) });
+  await target.click();
+  await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Archive project' });
+  await expect(confirm).toContainText(duplicate.id);
+  await confirm.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  const { items } = await operation<OperationResult<'projects_list'>>(request, baseURL!, 'projects_list', { include_archived: true });
+  expect(items.find(project => project.id === team.id)?.archived).toBe(false);
+  expect(items.find(project => project.id === duplicate.id)?.archived).toBe(true);
+});
+
 test('a tab still displaying the previous account cannot submit under a new cookie @stale', async ({ page, context, teamData: { alice, bob, work } }) => {
   await login(page, alice.key.secret);
   await page.getByRole('button', { name: 'New task', exact: true }).click();
@@ -332,6 +394,51 @@ test('assignment is hidden on the board until enabled and the picker searches by
   await assigned.click();
   await page.getByRole('button', { name: 'Clear assignment' }).click();
   await expect(page.getByRole('button', { name: /Assignee: Unassigned/ })).toBeVisible();
+});
+
+test('assignment choices distinguish identical agent and person labels by stable ID @assignment-collision', async ({
+  page, request, baseURL, teamData: { adminKey, alice, team, work, agent },
+}) => {
+  const loginResponse = await request.post('/api/v1/session', {
+    headers: { Origin: baseURL!, Authorization: `Bearer ${adminKey}` },
+  });
+  expect(loginResponse.ok()).toBe(true);
+  const duplicate = await operation<OperationResult<'person_create'>>(request, baseURL!, 'person_create', { name: alice.person.name });
+  await operation(request, baseURL!, 'project_member_set', { project_id: team.id, person_id: duplicate.person.id, enabled: true });
+  const otherAgent = await operation<OperationResult<'agent_create'>>(request, baseURL!, 'agent_create', {
+    owner_id: duplicate.person.id, name: agent.name, request_id: randomUUID(),
+  });
+  await operation(request, baseURL!, 'agent_access_set', { agent_id: otherAgent.id, project_ids: [team.id] });
+  await login(page, alice.key.secret);
+  await page.getByRole('button', { name: 'Display' }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Show assignees' }).click();
+  const marker = page.getByRole('button', { name: new RegExp(`Assign ${work.title}`) });
+  await marker.click();
+  const people = page.getByRole('group', { name: 'People' });
+  const agents = page.getByRole('group', { name: 'AI agents' });
+  for (const id of [alice.person.id, duplicate.person.id]) {
+    await expect(people.getByRole('button', { name: new RegExp(`Alice Reed.*${id}`) })).toContainText(id);
+  }
+  for (const id of [agent.id, otherAgent.id]) {
+    await expect(agents.getByRole('button', { name: new RegExp(`Studio bot.*Alice Reed.*${id}`) })).toContainText(id);
+  }
+  await page.getByRole('textbox', { name: 'Search assignees' }).fill(otherAgent.id);
+  await expect(agents.getByRole('button')).toHaveCount(1);
+  await agents.getByRole('button', { name: new RegExp(otherAgent.id) }).click();
+  await expect(marker).toHaveAccessibleName(new RegExp(otherAgent.id));
+  await expect(marker.getByText(otherAgent.id, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  const filter = page.getByRole('combobox', { name: 'Assignee', exact: true });
+  for (const id of [alice.person.id, duplicate.person.id, agent.id, otherAgent.id]) {
+    await expect(filter.getByRole('option', { name: new RegExp(id) })).toHaveCount(1);
+  }
+  await filter.selectOption(otherAgent.id);
+  await expect(page.getByRole('dialog', { name: 'Task filters' }).getByText(otherAgent.id, { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: work.title, exact: true }).click();
+  const card = page.getByRole('dialog', { name: work.title });
+  const assignee = card.getByRole('button', { name: new RegExp(`Assignee: Studio bot.*${otherAgent.id}`) });
+  await expect(assignee.getByText(otherAgent.id, { exact: true })).toBeVisible();
 });
 
 test('selected comment files remain removable and block posting when a task becomes read-only for attachments @roles', async ({ page, request, baseURL, teamData: { bob, team, work } }) => {
