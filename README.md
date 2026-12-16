@@ -32,7 +32,7 @@ Preferences apply to all projects in the current browser. They do not change pro
 ### Using the board
 
 - Press `/` to focus **Search tasks**. Search by title or task number, or open **Filter** to narrow the board by status, assignee, or overdue tasks.
-- Choose **Display → Show assignees** to show assignees on cards. The board remembers this choice in your browser.
+- Choose **Display → Show assignees** to show assignees on cards. Select the assignee on a card to search people and AI agents, assign yourself or clear the assignment. You can also assign work inside a task when board assignees are hidden.
 - To change a task’s status, drag its card to another column or open the card’s ellipsis (**Move task**) and choose a status. Select the card itself to open task details in the right-side sheet.
 
 ### Customize columns
@@ -59,13 +59,13 @@ Reminders are passive. They appear in the inbox when a client checks for updates
 
 The `tracker` service mounts the named volume `tracker-data` at `/data`. Its default name is `<compose-project>_tracker-data`. Reuse the same directory and Compose project name on subsequent runs. `docker compose stop` preserves the data. **`docker compose down -v` deletes the volume, including tasks and keys.**
 
-Trusted mode is for one local user. Register an agent in Settings and grant it access to a project. Its MCP client sends `X-Agent-Id` with the registered ID. Upgrading an existing installation assigns its projects and agents to the local administrator and retains existing grants.
+Trusted mode is for one local user. Open **AI agents**, choose **Create agent**, then use **Manage access** to grant it a project. Its MCP client sends `X-Agent-Id` with the registered ID. Upgrading an existing installation assigns its projects and agents to the local administrator and retains existing grants.
 
 ### Invite people
 
 1. In Settings, issue an administrator key, save it securely and use it to enable authentication. Sign in again with that key.
-2. Create a person and give them their personal sign-in key through a private channel. Secrets are shown only once. Once another person exists, you cannot disable authentication.
-3. Add the person to a project. A project owner can invite someone using the account ID that person shares with them. An account ID is not a sign-in key.
+2. Open **People → Create person** and give the person their personal sign-in key through a private channel. Secrets are shown only once. Once another person exists, you cannot disable authentication.
+3. Open **Projects → Manage access** to add a member or transfer ownership. A project owner can invite someone using the account ID that person shares from **People**. An account ID is not a sign-in key.
 
 The administrator manages the installation. Project owners manage membership, project columns, archives, protected criteria and final approval. Members can work on open tasks, assign participants and submit work for review. A person who creates a project owns it. An agent-created project belongs to the agent's human owner.
 
@@ -73,7 +73,7 @@ The administrator manages the installation. Project owners manage membership, pr
 
 Each agent belongs to one person. Choose specific projects or grant access to all of that person's projects, including future ones. The agent cannot access projects its owner cannot open.
 
-With authentication enabled, create a dedicated connection for each client. Store its secret in the client's secret store and send it as `Authorization: Bearer <connection secret>` to `/mcp`. The first successful MCP initialization registers the agent as an available assignee in its projects. Reconnecting uses the same identity. Existing agents can also use a separately issued agent key. A browser sign-in key cannot authenticate an MCP client.
+With authentication enabled, open **AI agents → New connection** for each client. Store its secret in the client's secret store and send it as `Authorization: Bearer <connection secret>` to `/mcp`. The first successful MCP initialization registers the agent as an available assignee in its projects. Reconnecting uses the same identity. Existing agents can also use a separately issued agent key. A browser sign-in key cannot authenticate an MCP client.
 
 To rotate a key, issue and save its replacement before revoking the old one. Revoking a connection does not revoke separately issued keys. Revoking a browser key ends the sessions created with that key.
 
