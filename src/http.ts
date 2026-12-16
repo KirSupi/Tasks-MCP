@@ -100,6 +100,10 @@ export function createApp(store: ReturnType<typeof openStore>) {
     parseJsonBody(store, (req) => req.params.name === 'file_upload'),
     (req, res) => {
       const actor = resolveHuman(store.db, req.headers.cookie);
+      const expectedActor = req.get('X-Tracker-Actor');
+      if (expectedActor !== undefined && expectedActor !== actor.id) {
+        fail('unauthenticated', ['The signed-in account has changed', 'Учётная запись для этого сеанса изменилась']);
+      }
       if (req.body === undefined) fail('validation', ['Expected a JSON object', 'Ожидается объект JSON']);
       res.vary('Accept-Language').json({ data: execute(actor, req.params.name, req.body, requestLanguage(req)) });
     },

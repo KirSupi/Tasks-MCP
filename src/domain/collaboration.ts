@@ -1,5 +1,5 @@
 import { fail, id, type Context, type Handler, type Principal } from '../core.js';
-import { agentProfile, canManageProject, person, projectParticipant } from '../authorization.js';
+import { agentProfile, assertTaskAttachmentWritable, canManageProject, person, projectParticipant } from '../authorization.js';
 import { assertCommentDrafts, attachDraft, fileHandlers, filesForTarget } from './files.js';
 import { cursorScope, emit, getTask, keysetPage } from './shared.js';
 
@@ -88,6 +88,7 @@ export const handlers: Record<string, Handler> = {
     const fileIds: string[] = input.file_ids ?? [];
     const body: string = input.body;
     if (!body.trim() && fileIds.length === 0) fail('validation', ['Add text or attach a file', 'Добавьте текст или прикрепите файл']);
+    if (fileIds.length > 0) assertTaskAttachmentWritable(ctx, task);
     assertCommentDrafts(ctx, task.project_id, fileIds);
 
     const commentId = id();

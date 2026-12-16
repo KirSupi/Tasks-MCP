@@ -328,10 +328,12 @@ export interface Person extends IdentityName {
   role: 'admin' | 'human';
 }
 
+export type ProjectIdentity = IdentityName & { owner: Person | null };
+
 export interface ProjectAccess {
   owner: Person;
-  participants: (IdentityName & { owner: Person | null })[];
-  authors: IdentityName[];
+  participants: ProjectIdentity[];
+  authors: ProjectIdentity[];
   capabilities: {
     manage_members: boolean;
     manage_board: boolean;

@@ -147,6 +147,8 @@ test("acknowledges only the current recipient's whole batch and preserves the or
   setReminder();
   setReminder(admin, admin);
   clock(due);
+  assert.deepEqual(asAdmin("inbox_list", { ...projectId, recipient: agent }).items, []);
+  asAgent("inbox_list", projectId);
   const { items: [agentEvent] } = asAdmin("inbox_list", { ...projectId, recipient: agent });
   const { items: [adminEvent] } = asAdmin("inbox_list", projectId);
   assert.throws(() => asAgent("inbox_list", { ...projectId, recipient: admin }), { code: "forbidden" });

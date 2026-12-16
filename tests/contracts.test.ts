@@ -33,6 +33,7 @@ const text = z.string();
 const principalDto = z.strictObject({ id: uuid, role: z.enum(['admin', 'human', 'agent']) });
 const namedPrincipalDto = principalDto.extend({ name: text });
 const personDto = namedPrincipalDto.extend({ role: z.enum(['admin', 'human']) });
+const projectIdentityDto = namedPrincipalDto.extend({ owner: personDto.nullable() });
 const status = z.enum(['todo', 'in_progress', 'review', 'done']);
 const columnLabels = z.strictObject({ en: text, ru: text });
 const columnDto = z.strictObject({
@@ -51,8 +52,8 @@ const activeProjectDto = projectDto.extend({ archived: z.literal(false) });
 const agentDto = z.strictObject({ id: uuid, name: text, project_ids: z.array(uuid) });
 const projectAccessDto = z.strictObject({
   owner: personDto,
-  participants: z.array(namedPrincipalDto.extend({ owner: personDto.nullable() })),
-  authors: z.array(namedPrincipalDto),
+  participants: z.array(projectIdentityDto),
+  authors: z.array(projectIdentityDto),
   capabilities: z.strictObject({
     manage_members: z.boolean(), manage_board: z.boolean(), rename_project: z.boolean(),
     archive_project: z.boolean(), archive_tasks: z.boolean(), approve_tasks: z.boolean(),

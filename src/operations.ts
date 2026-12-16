@@ -3,7 +3,7 @@ import { agentOperations, agentSchemas, schemas, type Operation } from './contra
 import { AppError, fail, type Context, type Handler, type Principal } from './core.js';
 import type { openStore } from './db.js';
 import { assertCurrentCredential, handlers as authHandlers } from './auth.js';
-import { mayRenameProject, projectAccess, projectParticipant, requireHuman, requireProjectManager } from './authorization.js';
+import { assertTaskAttachmentWritable, mayRenameProject, projectAccess, projectParticipant, requireHuman, requireProjectManager } from './authorization.js';
 import { handlers as projectHandlers } from './domain/projects.js';
 import { handlers as boardStatusHandlers } from './domain/board-statuses.js';
 import { handlers as taskHandlers } from './domain/tasks.js';
@@ -70,7 +70,10 @@ function authorize(ctx: Context, name: string, input: any): void {
     fail('not_found', ['Person not found', 'Пользователь не найден']);
   }
   const projectRestore = name === 'project_archive' && input.archived === false;
-  if (project?.archived && projectWrites.has(name) && !projectRestore) {
+  const archivedEdit = (projectWrites.has(name) && !projectRestore) ||
+    (name === 'board_statuses_set' && !input.preview) || name === 'project_owner_set' ||
+    (name === 'project_member_set' && input.enabled);
+  if (project?.archived && archivedEdit) {
     fail('conflict', ['Project is archived', 'Проект находится в архиве']);
   }
 }
@@ -106,8 +109,12 @@ function checkReplayTask(ctx: Context, name: string, input: any): void {
     fail('validation', ['The assignee must be a project member', 'Исполнитель должен быть участником проекта'], { field: 'assignee_id' });
   }
   if (!input.task_id) return;
-  if (assigneeWrites.has(name)) getWritableContextTask(ctx, input);
-  else getTask(ctx, input, true);
+  if (assigneeWrites.has(name)) {
+    getWritableContextTask(ctx, input);
+  } else {
+    const task = getTask(ctx, input, true);
+    if (name === 'comment_add' && input.file_ids.length > 0) assertTaskAttachmentWritable(ctx, task);
+  }
 }
 
 function confirmFileReplay(ctx: Context, projectId: string, fileId: string): void {

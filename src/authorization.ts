@@ -34,6 +34,12 @@ export function requireProjectManager(ctx: Context, projectId: string): void {
   }
 }
 
+export function assertTaskAttachmentWritable(ctx: Context, task: { project_id: string; status: string }): void {
+  if (task.status === 'done' && !canManageProject(ctx, task.project_id)) {
+    fail('forbidden', ['Only a project manager can edit a completed task', 'Изменить завершённую задачу может только управляющий проектом']);
+  }
+}
+
 export function agentProfile(ctx: Context, agentId: string) {
   return ctx.db.prepare(`
     SELECT p.id, p.name, a.owner_id, a.grant_mode, a.enrolled
@@ -73,19 +79,31 @@ export function projectAccess(ctx: Context, projectId: string) {
   return project;
 }
 
-export function clearInvalidProjectWork(ctx: Context, projectId: string, includeArchived = false): void {
+export function clearInvalidProjectWork(ctx: Context, projectId: string, removedPersonId?: string): void {
+  const scoped = removedPersonId !== undefined;
+  const affected = scoped
+    ? 'SELECT ? AS id UNION ALL SELECT agent_id FROM agent_profiles WHERE owner_id = ?'
+    : 'SELECT id FROM principals';
+  const invalid = `
+    WITH invalid AS (
+      SELECT id FROM (${affected}) WHERE id NOT IN (
+        SELECT principal_id FROM participant_access WHERE project_id = ?
+      )
+    )
+  `;
+  const scope = scoped ? [removedPersonId, removedPersonId, projectId] : [projectId];
   ctx.db.prepare(`
+    ${invalid}
     UPDATE reminders SET state = 'cancelled'
     WHERE project_id = ? AND state = 'scheduled' AND (
-      recipient_id NOT IN (SELECT principal_id FROM participant_access WHERE project_id = ?) OR
-      author_id NOT IN (SELECT principal_id FROM participant_access WHERE project_id = ?)
+      recipient_id IN (SELECT id FROM invalid) OR author_id IN (SELECT id FROM invalid)
     )
-  `).run(projectId, projectId, projectId);
+  `).run(...scope, projectId);
   // The legacy agent-grant replacement workflow retains archived cards until restore.
   ctx.db.prepare(`
+    ${invalid}
     UPDATE tasks SET assignee_id = NULL, version = version + 1, updated_at = ?
-    WHERE project_id = ? AND assignee_id IS NOT NULL
+    WHERE project_id = ? AND assignee_id IN (SELECT id FROM invalid)
       AND (? OR (archived = 0 AND EXISTS (SELECT 1 FROM projects WHERE id = tasks.project_id AND archived = 0)))
-      AND assignee_id NOT IN (SELECT principal_id FROM participant_access WHERE project_id = ?)
-  `).run(ctx.now, projectId, Number(includeArchived), projectId);
+  `).run(...scope, ctx.now, projectId, Number(scoped));
 }

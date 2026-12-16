@@ -60,10 +60,8 @@ function findReminder(ctx: Context, input: any, reminderId: string): ReminderRow
   return row;
 }
 
-function checkRecipient(ctx: Context, recipient: Principal) {
-  const person = ctx.db.prepare("SELECT role FROM principals WHERE id = ?").get(recipient.id);
-  if (!person) fail("not_found", ["Recipient not found", "Получатель не найден"]);
-  if (person.role !== recipient.role) {
+function checkRecipientRole(role: Principal["role"], recipient: Principal) {
+  if (role !== recipient.role) {
     fail("validation", ["Role does not match the recipient", "Роль не соответствует получателю"], { field: "recipient" });
   }
 }
@@ -80,13 +78,12 @@ export function assertReminderSetAccess(ctx: Context, input: any) {
   const recipient: Principal = input.recipient;
   const existing = input.reminder_id ? findReminder(ctx, input, input.reminder_id) : undefined;
   if (existing) checkTimerOwner(ctx, existing);
+  const participant = projectParticipant(ctx, task.project_id, recipient.id);
+  if (!participant) fail("not_found", ["Recipient not found in this project", "Получатель не найден в проекте"]);
+  checkRecipientRole(participant.role, recipient);
   if (ctx.actor.role === "agent" &&
       (recipient.role !== "agent" || recipient.id !== ctx.actor.id || task.assignee_id !== ctx.actor.id)) {
     fail("forbidden", ["You can only set reminders for yourself on tasks assigned to you", "Можно ставить напоминания только себе по назначенной задаче"]);
-  }
-  checkRecipient(ctx, recipient);
-  if (!projectParticipant(ctx, task.project_id, recipient.id)) {
-    fail("not_found", ["Recipient not found in this project", "Получатель не найден в проекте"]);
   }
   return { task, existing };
 }
@@ -180,7 +177,7 @@ function eventPage(ctx: Context, input: any, recipient: Principal, unreadOnly: b
   return keysetPage(
     { ...input, recipient, unread_only: unreadOnly }, cursorScope(ctx, scope), ["string", "string"],
     (previous, limit) => {
-      materializeDue(ctx, input.project_id, recipient);
+      if (recipient.id === ctx.actor.id) materializeDue(ctx, input.project_id, recipient);
       return ctx.db.prepare(`
         SELECT e.*, t.number AS task_number, c.body AS comment_body
         FROM inbox_events AS e
@@ -211,13 +208,12 @@ function listInbox(ctx: Context, input: any) {
   const recipient: Principal = input.recipient ?? ctx.actor;
   if (recipient.id !== ctx.actor.id) {
     const agent = recipient.role === "agent" ? agentProfile(ctx, recipient.id) : undefined;
-    // Preserve the administrator's legacy access and add the agent owner's read-only history.
-    if (!(recipient.role === "agent" && ctx.actor.role === "admin") &&
-        !(ctx.actor.role === "human" && agent?.owner_id === ctx.actor.id)) {
+    if (agent?.owner_id !== ctx.actor.id) {
       fail("forbidden", ["You can only read your inbox or your agent’s delivery history", "Можно читать свои входящие и историю доставки своего агента"]);
     }
+  } else {
+    checkRecipientRole(ctx.actor.role, recipient);
   }
-  if (input.recipient) checkRecipient(ctx, recipient);
   const result = eventPage(ctx, input, recipient, input.unread_only ?? true, "inbox_list");
   return {
     ...result,

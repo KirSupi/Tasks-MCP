@@ -282,6 +282,135 @@ async function rawStatus(url: string, method: string, headers: IncomingHttpHeade
   });
 }
 
+test('Astra attachment rules keep completed work immutable to ordinary people and agents', async (t) => {
+  const { web, operation, connect, aliceSession, bobSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const created = await web('task_create', { ...project, title: 'Closed', request_id: randomUUID() }, aliceSession);
+  const task = { ...project, task_id: created.id };
+  await web('task_move', { ...task, expected_version: created.version, status: 'done' }, aliceSession);
+  const conn = await web('agent_connection_create', { name: 'Bob’s agent', project_ids: [id] }, bobSession);
+  const agent = await connect({ Authorization: `Bearer ${conn.secret}` });
+  const draft = () => ({ ...project, request_id: randomUUID(), name: 'draft.txt', mime_type: 'text/plain', data_base64: '' });
+  const file = await agent.data('file_upload', draft());
+  const humanFile = await web('file_upload', draft(), bobSession);
+  const comment = { ...task, request_id: randomUUID(), body: 'Supplement', file_ids: [file.id] };
+  const direct = await agent.call('file_attach', { ...task, file_id: file.id });
+  assert.equal(direct.isError, true);
+  const viaComment = await agent.call('comment_add', comment);
+  assert.equal(viaComment.isError, true);
+  assert.equal((await operation('comment_add', { ...comment, file_ids: [humanFile.id] }, bobSession)).status, 403);
+  await agent.data('comment_add', { ...comment, file_ids: [] });
+  const ownerFile = await web('file_upload', draft(), aliceSession);
+  const ownerComment = await web('comment_add', { ...comment, file_ids: [ownerFile.id] }, aliceSession);
+  assert.equal(ownerComment.files[0].id, ownerFile.id);
+});
+
+test('Astra inbox observers must own the agent and cannot materialize its reminders', async (t) => {
+  const { web, operation, connect, aliceSession, adminSession } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Private', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const connection = await web('agent_connection_create', { name: 'Worker', project_ids: [id] }, aliceSession);
+  const client = await connect({ Authorization: `Bearer ${connection.secret}` });
+  const recipient = { id: connection.agent_id, role: 'agent' };
+  const created = await web('task_create', { ...project, title: 'Draft', request_id: randomUUID(), assignee_id: recipient.id }, aliceSession);
+  const task = { ...project, task_id: created.id };
+  await client.data('reminder_set', { ...task, recipient, request_id: randomUUID(),
+    text: 'Private reminder', due_at: '2020-01-01T00:00:00Z' });
+  const read = { ...project, recipient };
+  const before = await web('inbox_list', read, aliceSession);
+  const adminResponse = await operation('inbox_list', read, adminSession);
+  const own = await client.data('inbox_list', project);
+  const observed = await web('inbox_list', read, aliceSession);
+  assert.deepEqual(before.items.map((item: { kind: string }) => item.kind), ['assigned']);
+  assert.equal(adminResponse.status, 403);
+  assert.deepEqual(own.items, observed.items);
+  assert.ok(own.items.some((item: { kind: string }) => item.kind === 'reminder_due'));
+});
+
+test('Astra revocation clears only the removed person and their agents, retaining former agent attribution', async (t) => {
+  const { web, connect, adminSession, aliceSession, bobSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const legacy = await web('agent_create', { name: 'Worker', request_id: randomUUID() }, adminSession);
+  await web('agent_access_set', { agent_id: legacy.id, project_ids: [id] }, adminSession);
+  const legacyCard = await web('task_create', { ...project, title: 'Legacy card', request_id: randomUUID(), assignee_id: legacy.id }, aliceSession);
+  const archive = (task: { id: string; version: number }) =>
+    web('task_archive', { ...project, task_id: task.id, expected_version: task.version, archived: true }, aliceSession);
+  const archivedLegacy = await archive(legacyCard);
+  await web('agent_access_set', { agent_id: legacy.id, project_ids: [] }, adminSession);
+  const conn = await web('agent_connection_create', { name: 'Worker', project_ids: [id] }, bobSession);
+  const agent = await connect({ Authorization: `Bearer ${conn.secret}` });
+  const authored = await agent.data('task_create', { ...project, title: 'Own card', request_id: randomUUID(), assignee_id: conn.agent_id });
+  const archivedAuthored = await archive(authored);
+  const revoke = { ...project, person_id: bob.person.id, enabled: false };
+  for (let retry = 0; retry < 2; retry++) {
+    await web('project_member_set', revoke, aliceSession);
+    const previous = (await web('task_get', { ...project, task_id: legacyCard.id }, aliceSession)).task;
+    assert.equal(previous.assignee_id, legacy.id);
+    assert.equal(previous.version, archivedLegacy.version);
+    const affected = (await web('task_get', { ...project, task_id: authored.id }, aliceSession)).task;
+    assert.equal(affected.assignee_id, null);
+    assert.equal(affected.version, archivedAuthored.version + 1);
+  }
+  const access = await web('project_access_get', project, aliceSession);
+  const former = access.authors.find((author: { id: string }) => author.id === conn.agent_id);
+  assert.deepEqual(former.owner, bob.person);
+});
+
+test('Astra archived projects allow board previews and membership revocations only', async (t) => {
+  const { web, operation, aliceSession, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const membership = { ...project, person_id: bob.person.id };
+  await web('project_member_set', { ...membership, enabled: true }, aliceSession);
+  await web('project_archive', { ...project, archived: true }, aliceSession);
+  const board = await web('board_statuses_get', project, aliceSession);
+  const proposal = { ...project, columns: null, expected_version: board.version };
+  await web('board_statuses_set', { ...proposal, preview: true }, aliceSession);
+  const save = await operation('board_statuses_set', proposal, aliceSession);
+  assert.equal(save.status, 409);
+  const transfer = await operation('project_owner_set', membership, aliceSession);
+  assert.equal(transfer.status, 409);
+  await web('project_member_set', { ...membership, enabled: false }, aliceSession);
+  const add = await operation('project_member_set', { ...membership, enabled: true }, aliceSession);
+  assert.equal(add.status, 409);
+  assert.equal((await web('board_statuses_get', project, aliceSession)).version, board.version);
+  await web('project_archive', { ...project, archived: false }, aliceSession);
+  await web('board_statuses_set', proposal, aliceSession);
+});
+
+test('Astra reminder recipients outside a project are indistinguishable from unknown IDs', async (t) => {
+  const { web, operation, aliceSession, alice, bob } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Private', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  const task = await web('task_create', { ...project, title: 'Draft', request_id: randomUUID() }, aliceSession);
+  const reminder = (recipient: { id: string; role: string }) => operation('reminder_set', {
+    ...project, task_id: task.id, request_id: randomUUID(), text: 'Reminder', due_at: '2099-01-01T00:00:00Z', recipient,
+  }, aliceSession);
+  const unknown = await reminder({ id: randomUUID(), role: 'human' });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(await reminder({ id: bob.person.id, role: 'human' }), unknown);
+  assert.deepEqual(await reminder({ id: bob.person.id, role: 'agent' }), unknown);
+  assert.equal((await reminder({ id: alice.person.id, role: 'agent' })).status, 400);
+});
+
+test('Astra a stale actor header prevents writing as a replacement login on a shared project', async (t) => {
+  const { web, operation, alice, bob, aliceSession, bobSession } = await startTeam(t);
+  const { id } = await web('project_create', { name: 'Shared', request_id: randomUUID() }, aliceSession);
+  const project = { project_id: id };
+  await web('project_member_set', { ...project, person_id: bob.person.id, enabled: true }, aliceSession);
+  const payload = { ...project, title: 'Alice’s draft', request_id: randomUUID() };
+  const stale = await operation('task_create', payload, { ...bobSession, 'X-Tracker-Actor': alice.person.id });
+  assert.equal(stale.status, 401);
+  assert.equal(stale.body.error.code, 'unauthenticated');
+  assert.deepEqual((await web('tasks_list', project, aliceSession)).items, []);
+  const fresh = await web('task_create', payload, { ...bobSession, 'X-Tracker-Actor': bob.person.id });
+  assert.equal(fresh.created_by.id, bob.person.id);
+});
+
 test('HTTP negotiates error language while MCP always uses English', async (t) => {
   const tracker = await startTracker(t);
   const { agent } = await tracker.projectWithAgent();
@@ -378,6 +507,8 @@ test('persisted inbox summaries follow the reader’s language and preserve user
     ...en, assignment: 'Вам назначена задача', transition: 'Статус задачи: todo → in_progress',
     attachment: 'Комментарий с вложением',
   };
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
+  await mcp.data('inbox_list', projectRef);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox)).items), en);
   assert.equal((await tracker.web('task_get', taskRef, russian)).task.title, task.title);
@@ -389,7 +520,6 @@ test('persisted inbox summaries follow the reader’s language and preserve user
   setSummary.run(ru.assignment, 'assigned');
   setSummary.run(ru.transition, 'status_changed');
   setSummary.run(ru.attachment, 'admin_comment');
-  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
   assert.deepEqual(summaries((await mcp.data('changes_for_me', projectRef)).items), en);
   assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
 });

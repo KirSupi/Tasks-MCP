@@ -69,17 +69,23 @@ function managedAgents({ db, actor }: Context): AgentProfile[] {
 function projectDirectory(ctx: Context, projectId: string) {
   const owner = projectOwner(ctx, projectId);
   const managing = canManageProject(ctx, projectId);
-  const participants = ctx.db.prepare(`
+  const identity = `
     SELECT p.id, p.role, p.name, h.id AS owner_id, h.name AS owner_name, h.role AS owner_role
-    FROM participant_access v JOIN principals p ON p.id = v.principal_id
+    FROM principals p
     LEFT JOIN agent_profiles a ON a.agent_id = p.id
     LEFT JOIN principals h ON h.id = a.owner_id
-    WHERE v.project_id = ? ORDER BY p.name, p.id
-  `).all(projectId).map(({ owner_id, owner_name, owner_role, ...row }) => ({
+  `;
+  const withOwner = ({ owner_id, owner_name, owner_role, ...row }: Record<string, unknown>) => ({
     ...row, owner: owner_id ? { id: owner_id, name: owner_name, role: owner_role } : null,
-  }));
+  });
+  const participants = ctx.db.prepare(`
+    ${identity}
+    JOIN participant_access v ON v.principal_id = p.id
+    WHERE v.project_id = ? ORDER BY p.name, p.id
+  `).all(projectId).map(withOwner);
   const authors = ctx.db.prepare(`
-    SELECT p.id, p.role, p.name FROM principals p WHERE p.id IN (
+    ${identity}
+    WHERE p.id IN (
       SELECT created_by_id FROM tasks WHERE project_id = ?
       UNION SELECT assignee_id FROM tasks WHERE project_id = ?
       UNION SELECT author_id FROM comments WHERE project_id = ?
@@ -89,7 +95,7 @@ function projectDirectory(ctx: Context, projectId: string) {
       UNION SELECT h.author_id FROM handoffs h JOIN tasks k ON k.id = h.task_id WHERE k.project_id = ?
       UNION SELECT r.author_id FROM code_refs r JOIN tasks k ON k.id = r.task_id WHERE k.project_id = ?
     ) ORDER BY p.name, p.id
-  `).all(projectId, projectId, projectId, projectId, projectId, projectId, projectId, projectId);
+  `).all(projectId, projectId, projectId, projectId, projectId, projectId, projectId, projectId).map(withOwner);
   return {
     owner, participants, authors, capabilities: {
       manage_members: managing, manage_board: managing, rename_project: managing,
@@ -150,13 +156,15 @@ export const handlers: Record<string, Handler> = {
     if (enabled) {
       ctx.db.prepare('INSERT OR IGNORE INTO project_people (project_id, person_id) VALUES (?, ?)').run(project_id, member.id);
     } else {
-      ctx.db.prepare('DELETE FROM project_people WHERE project_id = ? AND person_id = ?').run(project_id, member.id);
-      ctx.db.prepare(`
-        DELETE FROM project_memberships WHERE project_id = ? AND agent_id IN (
-          SELECT agent_id FROM agent_profiles WHERE owner_id = ?
-        )
-      `).run(project_id, member.id);
-      clearInvalidProjectWork(ctx, project_id, true);
+      const removed = ctx.db.prepare('DELETE FROM project_people WHERE project_id = ? AND person_id = ?').run(project_id, member.id);
+      if (removed.changes) {
+        ctx.db.prepare(`
+          DELETE FROM project_memberships WHERE project_id = ? AND agent_id IN (
+            SELECT agent_id FROM agent_profiles WHERE owner_id = ?
+          )
+        `).run(project_id, member.id);
+        clearInvalidProjectWork(ctx, project_id, member.id);
+      }
     }
     return projectDirectory(ctx, project_id);
   },

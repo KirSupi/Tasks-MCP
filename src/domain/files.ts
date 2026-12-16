@@ -1,5 +1,5 @@
 import { fail, id, type Context, type Handler, type Principal } from '../core.js';
-import { canManageProject } from '../authorization.js';
+import { assertTaskAttachmentWritable } from '../authorization.js';
 import { getTask } from './shared.js';
 
 type FileRow = {
@@ -99,9 +99,7 @@ export const fileHandlers: Record<string, Handler> = {
 
   file_attach(ctx, input) {
     const task = getTask(ctx, input, true);
-    if (task.status === 'done' && ctx.actor.role === 'human' && !canManageProject(ctx, task.project_id)) {
-      fail('forbidden', ['Only a project manager can edit a completed task', 'Изменить завершённую задачу может только управляющий проектом']);
-    }
+    assertTaskAttachmentWritable(ctx, task);
     const file = ownFile(ctx, task.project_id, input.file_id);
     if (file.task_id === task.id && file.comment_id === null) return fileInfo(file);
     if (file.task_id !== null) fail('conflict', ['File is already attached', 'Файл уже прикреплён']);
