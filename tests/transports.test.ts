@@ -411,6 +411,53 @@ test('Astra a stale actor header prevents writing as a replacement login on a sh
   assert.equal(fresh.created_by.id, bob.person.id);
 });
 
+test('changing all-project grants rejects a stale effective project list without revoking new work', async (t) => {
+  const { web, operation, alice, aliceSession, bobSession } = await startTeam(t);
+  const project = (await web('project_create', { name: 'Original', request_id: randomUUID() }, aliceSession)).id;
+  const agent = await web('agent_create', { name: 'Worker', request_id: randomUUID() }, aliceSession);
+  await web('agent_access_set', { agent_id: agent.id, project_ids: [], grant_mode: 'all' }, aliceSession);
+  const cached = (await web('agent_directory', {}, aliceSession)).items[0];
+  assert.deepEqual(cached.project_ids, [project]);
+
+  const shared = { project_id: (await web('project_create', { name: 'Newly shared', request_id: randomUUID() }, bobSession)).id };
+  await web('project_member_set', { ...shared, person_id: alice.person.id, enabled: true }, bobSession);
+  const task = await web('task_create', { ...shared, title: 'New work', assignee_id: agent.id, request_id: randomUUID() }, bobSession);
+  const ref = { ...shared, task_id: task.id };
+  await web('reminder_set', { ...ref, recipient: { id: agent.id, role: 'agent' }, request_id: randomUUID(),
+    text: 'Check new work', due_at: '2099-01-01T00:00:00Z' }, bobSession);
+
+  const change = { agent_id: agent.id, project_ids: [project], grant_mode: 'selected',
+    expected_project_ids: cached.selected_project_ids, expected_grant_mode: cached.grant_mode };
+  const stale = await operation('agent_access_set', { ...change, expected_effective_project_ids: cached.project_ids }, aliceSession);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'conflict');
+  assert.equal((await web('task_get', ref, bobSession)).task.assignee_id, agent.id);
+  assert.equal((await web('reminders_list', ref, bobSession)).items[0].state, 'scheduled');
+
+  const updated = await web('agent_access_set', { ...change, expected_effective_project_ids: [shared.project_id, project] }, aliceSession);
+  assert.deepEqual(updated.project_ids, [project]);
+  assert.equal((await web('task_get', ref, bobSession)).task.assignee_id, null);
+  assert.equal((await web('reminders_list', ref, bobSession)).items[0].state, 'cancelled');
+});
+
+test('stale logout cannot clear a replacement cookie or invalidate its session', async (t) => {
+  const { base, operation, signIn, alice, bob, bobSession } = await startTeam(t);
+  const logout = (headers: Record<string, string>) => fetch(`${base}/api/v1/session`, { method: 'DELETE', headers });
+  const stale = await logout({ ...bobSession, 'X-Tracker-Actor': alice.person.id });
+  assert.equal(stale.status, 401);
+  assert.equal((await stale.json()).error.code, 'unauthenticated');
+  assert.equal(stale.headers.get('set-cookie'), null);
+  assert.equal((await operation('identity_get', {}, bobSession)).body.data.id, bob.person.id);
+
+  const current = await logout({ ...bobSession, 'X-Tracker-Actor': bob.person.id });
+  assert.equal(current.status, 200);
+  assert.match(current.headers.get('set-cookie') ?? '', /tracker_session=;/);
+  assert.equal((await operation('identity_get', {}, bobSession)).status, 401);
+  const legacySession = await signIn(bob.key.secret);
+  assert.equal((await logout(legacySession)).status, 200);
+  assert.equal((await operation('identity_get', {}, legacySession)).status, 401);
+});
+
 test('HTTP negotiates error language while MCP always uses English', async (t) => {
   const tracker = await startTracker(t);
   const { agent } = await tracker.projectWithAgent();

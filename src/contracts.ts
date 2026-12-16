@@ -189,6 +189,7 @@ export const schemas = {
   agent_directory: z.strictObject({}),
   agent_access_set: z.strictObject({
     agent_id: id, project_ids: z.array(id), expected_project_ids: z.array(id).optional(),
+    expected_effective_project_ids: z.array(id).optional(),
     grant_mode: grantMode.optional(), expected_grant_mode: grantMode.optional(),
   }),
   agent_connection_create: z.strictObject({

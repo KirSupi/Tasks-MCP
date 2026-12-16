@@ -9,6 +9,7 @@ import { createService } from './operations.js';
 import type { Language } from './messages.js';
 
 const sessionCookie = 'tracker_session';
+const expectedActorHeader = 'X-Tracker-Actor';
 const maintenanceIntervalMs = 60 * 1000;
 const endpointOperations = new Map<string, OperationScope>([
   ['GET /api/v1/auth-status', 'auth_status'],
@@ -65,6 +66,15 @@ export function createApp(store: ReturnType<typeof openStore>) {
   app.use(requireAllowedHost);
   const { execute } = createService(store);
 
+  function browserActor(req: Request) {
+    const actor = resolveHuman(store.db, req.headers.cookie);
+    const expectedActor = req.get(expectedActorHeader);
+    if (expectedActor !== undefined && expectedActor !== actor.id) {
+      fail('unauthenticated', ['The signed-in account has changed', 'Учётная запись для этого сеанса изменилась']);
+    }
+    return actor;
+  }
+
   app.get('/health/ready', noStore, (_req, res) => {
     let ready = false;
     try {
@@ -88,6 +98,7 @@ export function createApp(store: ReturnType<typeof openStore>) {
     res.json({ data: {} });
   });
   api.delete('/session', (req, res) => {
+    if (req.get(expectedActorHeader) !== undefined) browserActor(req);
     logout(store.db, req.headers.cookie);
     res.clearCookie(sessionCookie, cookieOptions(req.secure));
     res.json({ data: {} });
@@ -99,11 +110,7 @@ export function createApp(store: ReturnType<typeof openStore>) {
     },
     parseJsonBody(store, (req) => req.params.name === 'file_upload'),
     (req, res) => {
-      const actor = resolveHuman(store.db, req.headers.cookie);
-      const expectedActor = req.get('X-Tracker-Actor');
-      if (expectedActor !== undefined && expectedActor !== actor.id) {
-        fail('unauthenticated', ['The signed-in account has changed', 'Учётная запись для этого сеанса изменилась']);
-      }
+      const actor = browserActor(req);
       if (req.body === undefined) fail('validation', ['Expected a JSON object', 'Ожидается объект JSON']);
       res.vary('Accept-Language').json({ data: execute(actor, req.params.name, req.body, requestLanguage(req)) });
     },

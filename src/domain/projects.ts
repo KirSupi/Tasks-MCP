@@ -21,6 +21,12 @@ function grants({ db }: Context, agentId: string): string[] {
     .all(agentId).map((row) => row.project_id as string);
 }
 
+function matchesProjectIds(actual: string[], expectedIds?: string[]): boolean {
+  if (expectedIds === undefined) return true;
+  const expected = new Set(expectedIds);
+  return expected.size === actual.length && actual.every((projectId) => expected.has(projectId));
+}
+
 export function validateAgentGrants(ctx: Context, ownerId: string, projectIds: string[]): void {
   const hasAccess = ctx.db.prepare('SELECT 1 FROM human_project_access WHERE person_id = ? AND project_id = ?');
   for (const projectId of projectIds) {
@@ -200,17 +206,15 @@ export const handlers: Record<string, Handler> = {
     return { items: managedAgents(ctx).map((agent) => directoryAgent(ctx, agent)) };
   },
 
-  agent_access_set(ctx, { agent_id, project_ids, expected_project_ids, grant_mode, expected_grant_mode }) {
+  agent_access_set(ctx, { agent_id, project_ids, expected_project_ids, expected_effective_project_ids, grant_mode, expected_grant_mode }) {
     requireHuman(ctx);
     const agent = managedAgent(ctx, agent_id);
     const current = grants(ctx, agent.id);
     const previousAccess = externalAgent(ctx, agent).project_ids;
-    if (expected_project_ids !== undefined) {
-      const expected = new Set<string>(expected_project_ids);
-      const comparedProjectIds = grant_mode === undefined && expected_grant_mode === undefined ? previousAccess : current;
-      if (expected.size !== comparedProjectIds.length || comparedProjectIds.some((projectId) => !expected.has(projectId))) {
-        fail('conflict', ['The agent’s project access has already changed', 'Доступ агента к проектам уже изменён']);
-      }
+    const comparedProjectIds = grant_mode === undefined && expected_grant_mode === undefined ? previousAccess : current;
+    if (!matchesProjectIds(comparedProjectIds, expected_project_ids) ||
+        !matchesProjectIds(previousAccess, expected_effective_project_ids)) {
+      fail('conflict', ['The agent’s project access has already changed', 'Доступ агента к проектам уже изменён']);
     }
     if (expected_grant_mode !== undefined && expected_grant_mode !== agent.grant_mode) {
       fail('conflict', ['The agent’s grant mode has already changed', 'Режим доступа агента уже изменён']);
