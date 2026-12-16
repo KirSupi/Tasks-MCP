@@ -473,9 +473,8 @@ export default function App() {
     id: string | null; projectId: string; target?: ChangeTarget; requestedTransition?: BoardColumn;
   } | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [columnReload, setColumnReload] = useState(0);
   const [columnState, setColumnState] = useState<{
-    projectId: string; settings?: BoardStatuses; failure?: unknown;
+    projectId: string; refresh: number; settings?: BoardStatuses; failure?: unknown;
   }>();
   const [settingsRefresh, setSettingsRefresh] = useState(0);
   const [updating, setUpdating] = useState(false);
@@ -491,17 +490,18 @@ export default function App() {
     if (taskNavigation.current) taskNavigation.current(proceed, cancel);
     else proceed();
   }, []);
+  const refreshBoard = useCallback(() => setRefresh(value => value + 1), []);
 
   useEffect(() => {
     if (!projectId || startup !== "workspace") return;
     let current = true;
     api<BoardStatuses>("board_statuses_get", { project_id: projectId }).then(settings => {
-      if (current) setColumnState({ projectId, settings });
+      if (current) setColumnState({ projectId, refresh, settings });
     }).catch(failure => {
-      if (current) setColumnState({ projectId, failure });
+      if (current) setColumnState({ projectId, refresh, failure });
     });
     return () => { current = false; };
-  }, [projectId, startup, columnReload]);
+  }, [projectId, startup, refresh]);
 
   useEffect(() => {
     const query = matchMedia("(max-width: 780px)");
@@ -552,7 +552,6 @@ export default function App() {
       setProjectId(previous => projects.items.some(item => item.id === previous)
         ? previous : (projects.items.find(item => !item.archived) ?? projects.items[0])?.id ?? null);
       setRefresh(value => value + 1);
-      setColumnReload(value => value + 1);
       setStartup("workspace");
       return true;
     } catch (failure) {
@@ -668,7 +667,8 @@ export default function App() {
   const projectScreen = page === "board" || page === "inbox";
   const firstRun = projectScreen && !project;
   const activeColumns = columnState?.projectId === project?.id ? columnState : undefined;
-  const refreshColumns = () => setColumnReload(value => value + 1);
+  // Refresh the board's task pages once the matching column definitions arrive.
+  const boardRefresh = activeColumns?.refresh ?? refresh;
   const openTask = (id: string | null, target?: ChangeTarget, requestedTransition?: BoardColumn) => {
     if (project && !editorOpen.current) leaveTask(() => {
       setTask({ id, projectId: project.id, target, requestedTransition });
@@ -681,12 +681,9 @@ export default function App() {
     onOpen={id => navigate("board", id)} onEdit={editProject} />;
   else if (!project) content = <FirstProject onCreated={created => savedProject(created, true)} />;
   else if (page === "inbox") content = <Inbox key={project.id} project={project} agents={agents} onOpen={openTask} />;
-  else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents} refresh={refresh}
-    settings={activeColumns?.settings} settingsFailure={activeColumns?.failure} onReloadColumns={refreshColumns}
-    onColumnsSaved={settings => {
-      setColumnState({ projectId: project.id, settings });
-      refreshColumns();
-    }}
+  else content = <Board key={project.id} project={project} alternateMark={alternateMark(project)} agents={agents}
+    refresh={boardRefresh} settings={activeColumns?.settings}
+    settingsFailure={activeColumns?.failure} onRefresh={refreshBoard}
     getProjectDialogGeneration={() => projectDialogGeneration.current}
     onOpen={(id, requestedTransition) => openTask(id, undefined, requestedTransition)}
     onCreate={() => { if (!project.archived) openTask(null); }} />;
@@ -844,9 +841,9 @@ export default function App() {
       onSaved={saved => savedProject(saved, editor.action === "create")} />}
     {!editor && task && project && task.projectId === project.id && <ChangeTargetContext.Provider value={task.target ?? null}>
       <TaskCard key={JSON.stringify([task.id, task.target, task.requestedTransition?.id])} project={project} agents={agents}
-        settings={activeColumns?.settings} settingsFailure={activeColumns?.failure} onReloadColumns={refreshColumns}
+        settings={activeColumns?.settings} settingsFailure={activeColumns?.failure} onReloadColumns={refreshBoard}
         taskId={task.id} requestedTransition={task.requestedTransition} navigationGuard={taskNavigation}
-        onClose={() => setTask(null)} onChanged={() => setRefresh(value => value + 1)} />
+        onClose={() => setTask(null)} onChanged={refreshBoard} />
     </ChangeTargetContext.Provider>}
   </div></Sheet>;
 }

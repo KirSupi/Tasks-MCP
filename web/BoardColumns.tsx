@@ -293,7 +293,10 @@ function ColumnDraft({ projectId, adding, setAdding, pending, onSaved, onReloade
           </div>}
           <div className="columns-list-heading">
             <div><h3>{t('Workflow columns', 'Колонки процесса')}</h3>
-              <p>{t('Drag or use the arrows to reorder. Disabled columns stay in the list.', 'Перетащите колонку или используйте стрелки. Отключённые колонки остаются в списке.')}</p>
+              <p data-reorder-help="drag">{t('Drag or use the arrows to reorder. Disabled columns stay in the list.',
+                'Перетащите колонку или используйте стрелки. Отключённые колонки остаются в списке.')}</p>
+              <p data-reorder-help="arrows">{t('Use the arrows to reorder. Disabled columns stay in the list.',
+                'Используйте стрелки для изменения порядка. Отключённые колонки остаются в списке.')}</p>
             </div>
             {!adding && <Button variant="outline" onClick={() => setAdding(true)}>
               <Plus aria-hidden="true" /> {t('Add column', 'Добавить колонку')}
@@ -366,7 +369,7 @@ function ColumnDraft({ projectId, adding, setAdding, pending, onSaved, onReloade
           : t('Choose an enabled replacement with the same behavior for every affected column.', 'Для каждой затронутой колонки выберите включённую замену с тем же поведением.')}</p>}
         {proposal.result.affected.length > 0 && <p className="muted">{t('Counts include archived tasks.', 'В количество входят задачи из архива.')}</p>}
         {proposal.result.affected.map(impact => {
-          const source = columns.find(column => column.id === impact.column_id);
+          const source = settings?.columns.find(column => column.id === impact.column_id);
           const name = source ? label(source) : impact.column_id;
           return <div key={impact.column_id} className="columns-remap">
             <strong>{name}</strong>

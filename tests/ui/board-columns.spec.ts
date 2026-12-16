@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
 import type { BoardStatuses } from '../../src/contracts.js';
 import { test } from './russian.js';
 import { createProject, createTask, navigateWorkspace, openBoard, openCard, operation, selectProject } from './tracker.js';
@@ -86,9 +86,11 @@ test('reorders columns and remaps an occupied review column to an exact custom d
   await expect(dialog).toBeHidden();
 
   await page.getByRole('button', { name: 'Колонки', exact: true }).click();
-  await row(page, 'На проверке').getByRole('switch').click();
+  await row(page, 'На проверке').getByRole('textbox', { name: 'Название' }).fill('Скрытая проверка');
+  await row(page, 'Скрытая проверка').getByRole('switch').click();
   await save(page);
   await expect(editor(page).getByText('Задач для переноса: 1')).toBeVisible();
+  await expect(editor(page).getByText('Скрытая проверка', { exact: true })).toBeHidden();
   await editor(page).getByRole('combobox', { name: 'Перенести задачи из «На проверке»' }).selectOption({ label: custom });
   await editor(page).getByRole('button', { name: 'Подтвердить перенос' }).click();
   await expect(column(page, custom).getByRole('button', { name: task.title })).toBeVisible();
@@ -103,7 +105,7 @@ test('reorders columns and remaps an occupied review column to an exact custom d
 
   const reviewPeer = await createTask(request, url, project, 'Проверить другую версию');
   const board = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id: project.id });
-  const columns = board.columns.map(column => column.id === 'review' ? { ...column, enabled: true } : column);
+  const columns = board.columns.map(column => column.id === 'review' ? { ...column, enabled: true, name: null } : column);
   await operation(request, url, 'board_statuses_set', {
     project_id: project.id, expected_version: board.version, columns,
   });
@@ -125,6 +127,8 @@ test('a stale mobile editor reloads the current project columns and returns focu
   await openBoard(page, project);
   const trigger = page.getByRole('button', { name: 'Колонки', exact: true });
   await trigger.click();
+  await expect(editor(page).getByText('Используйте стрелки для изменения порядка. Отключённые колонки остаются в списке.')).toBeVisible();
+  await expect(editor(page).getByText(/Перетащите колонку/)).toBeHidden();
   await row(page, 'В работе').getByRole('textbox', { name: 'Название' }).fill('Мой черновик');
   const current = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id: project.id });
   const columns = current.columns.map(column => column.id === 'in_progress' ? { ...column, name: 'Изменено в другом окне' } : column);
@@ -140,4 +144,89 @@ test('a stale mobile editor reloads the current project columns and returns focu
   await expect(editor(page)).toBeHidden();
   await expect(trigger).toBeFocused();
   await expect(column(page, 'Изменено в другом окне')).toBeVisible();
+});
+
+base('the English mobile editor offers arrows instead of drag instructions', async ({ page, request, baseURL }) => {
+  const project = await createProject(request, baseURL!, 'Mobile columns');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('button', { name: 'Current project', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: project.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Columns', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: 'Board & statuses' });
+  await expect(sheet.getByText('Use the arrows to reorder. Disabled columns stay in the list.', { exact: true })).toBeVisible();
+  await expect(sheet.getByText(/Drag or use/)).toBeHidden();
+});
+
+test('saving a task refreshes the project columns and reveals tasks moved into a newly enabled column', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Обновление колонок');
+  const visible = await createTask(request, url, project, 'Редактируемая задача');
+  const moved = await createTask(request, url, project, 'Задача для бэклога');
+  await openBoard(page, project);
+  const dialog = await openCard(page, visible.title);
+  const project_id = project.id;
+  const settings = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id });
+  await operation(request, url, 'board_statuses_set', {
+    project_id, expected_version: settings.version,
+    columns: settings.columns.map(item => item.id === 'backlog' ? { ...item, enabled: true } : item),
+  });
+  await operation(request, url, 'task_move', {
+    project_id, task_id: moved.id, expected_version: moved.version, status: 'todo', column_id: 'backlog',
+  });
+
+  await dialog.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'Описание', exact: true }).fill('Обновлённое описание');
+  await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await expect(dialog.getByText('Изменения сохранены.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(column(page, 'Бэклог').getByRole('button', { name: moved.title, exact: true })).toBeVisible();
+});
+
+test('an obsolete exact-column query recovers after another administrator resets the project', async ({ page, request, baseURL }) => {
+  const url = baseURL!;
+  const project = await createProject(request, url, 'Сброс в другом окне');
+  const task = await createTask(request, url, project, 'Перенос при сбросе');
+  const project_id = project.id;
+  const settings = await operation<BoardStatuses>(request, url, 'board_statuses_get', { project_id });
+  const custom = { id: crypto.randomUUID(), status: 'todo', name: 'Другая очередь', enabled: true, color: '#6040A8', icon: 'flag' };
+  const override = await operation<BoardStatuses>(request, url, 'board_statuses_set', {
+    project_id, expected_version: settings.version, columns: [...settings.columns, custom],
+  });
+  await operation(request, url, 'task_move', {
+    project_id, task_id: task.id, expected_version: task.version, status: 'todo', column_id: custom.id,
+  });
+  await openBoard(page, project);
+  await expect(column(page, custom.name).getByRole('button', { name: task.title, exact: true })).toBeVisible();
+
+  await operation(request, url, 'board_statuses_set', {
+    project_id, expected_version: override.version, columns: null,
+    remaps: [{ from_column_id: custom.id, to_column_id: 'todo', expected_count: 1 }],
+  });
+  let releaseObsolete!: () => void;
+  const delayed = new Promise<void>(resolve => { releaseObsolete = resolve; });
+  await page.route('**/api/v1/operations/board_get', async route => {
+    if (route.request().postDataJSON().column_id === custom.id) await delayed;
+    await route.continue();
+  });
+  const obsolete = page.waitForResponse(response => response.status() === 400
+    && response.url().endsWith('/board_get') && response.request().postDataJSON().column_id === custom.id);
+  const search = page.getByRole('searchbox', { name: 'Поиск задач' });
+  try {
+    await search.fill(task.title);
+    await search.press('Enter');
+    await page.getByRole('button', { name: 'Колонки', exact: true }).click();
+    await row(page, 'В работе').getByRole('textbox', { name: 'Название' }).fill('Черновик после сброса');
+  } finally {
+    releaseObsolete();
+  }
+  await obsolete;
+  await expect(page.locator(`.board-column[aria-label="${custom.name}"]`)).toHaveCount(0);
+  await expect(row(page, 'Черновик после сброса').getByRole('textbox', { name: 'Название' }))
+    .toHaveValue('Черновик после сброса');
+  await page.keyboard.press('Escape');
+  await expect(column(page, custom.name)).toBeHidden();
+  await expect(column(page, 'К выполнению').getByRole('button', { name: task.title, exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toBeHidden();
 });

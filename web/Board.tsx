@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Archive, CalendarDays, Columns2, Ellipsis, Filter, Plus, Search, SlidersHorizontal, UserRound, X } from 'lucide-react';
 import type { BoardColumn, BoardStatuses, TaskStatus } from '../src/contracts.js';
-import { api, toLocal } from './api.js';
+import { api, ApiError, toLocal } from './api.js';
 import type { Agent, Project } from './api.js';
 import BoardColumns from './BoardColumns.js';
 import { behaviorLabel, columnLabel, ColumnIcon, defaultColumn } from './board-statuses.js';
@@ -56,8 +56,7 @@ type Props = {
   refresh: number;
   settings?: BoardStatuses;
   settingsFailure?: unknown;
-  onReloadColumns: () => void;
-  onColumnsSaved: (settings: BoardStatuses) => void;
+  onRefresh: () => void;
   getProjectDialogGeneration: () => number;
   onOpen: (id: string, requestedTransition?: BoardColumn) => void;
   onCreate: () => void;
@@ -74,6 +73,10 @@ function errorText({ failure: error, requestLanguage }: RequestError) {
       'Не удалось связаться с сервером. Проверьте подключение и повторите попытку.');
   }
   return (requestLanguage === language() && failure.message) || t('Could not complete the action.', 'Не удалось выполнить действие.');
+}
+
+function obsoleteColumn(failure: unknown) {
+  return failure instanceof ApiError && failure.code === 'validation' && failure.details.field === 'column_id';
 }
 
 function useTaskPages(query: Query, scopes: Scope[], columns: BoardColumn[], generation: string) {
@@ -207,8 +210,8 @@ export default function Board(props: Props) {
   return <ProjectBoard key={props.project.id} {...props} />;
 }
 
-function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, onReloadColumns,
-  onColumnsSaved, getProjectDialogGeneration, onOpen, onCreate }: Props) {
+function ProjectBoard({ project, alternateMark, agents, refresh, settings, settingsFailure, onRefresh,
+  getProjectDialogGeneration, onOpen, onCreate }: Props) {
   useLanguage();
   const [archive, setArchive] = useState(false);
   const [search, setSearch] = useState('');
@@ -217,7 +220,6 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const [assigneeId, setAssigneeId] = useState('');
   const [columnFilter, setColumnFilter] = useState('');
   const [overdue, setOverdue] = useState(false);
-  const [reload, setReload] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ number: number; destination: BoardColumn | 'restore' } | null>(null);
   const [actionError, setActionError] = useState<(RequestError & { taskId?: string }) | null>(null);
@@ -226,6 +228,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const dragged = useRef<Task | null>(null);
   const dragBlocked = useRef(false);
   const actionPending = useRef(false);
+  const recoveredVersion = useRef<string | null>(null);
   const modalGeneration = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
@@ -246,7 +249,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const filtered = !!(selectedAssignee || status || appliedSearch || query.overdue);
   const columns = enabled.filter(column => !status || column.id === status);
   const scopes: Scope[] = !settings ? [] : archive ? ['archive'] : columns.map(column => column.id);
-  const generation = JSON.stringify([refresh, reload, project.archived, settings?.version, query, scopes]);
+  const generation = JSON.stringify([refresh, project.archived, settings?.version, query, scopes]);
   const { pages, load } = useTaskPages(query, scopes, columns, generation);
   const empty = scopes.length > 0 && scopes.every(scope => {
     const state = pages[scope];
@@ -256,6 +259,20 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
   const partial = scopes.some(scope => pages[scope]?.page?.next_cursor);
   const fullyLoaded = scopes.length > 0 && scopes.every(scope => pages[scope]?.page && !pages[scope]?.error);
   const addColumn = !project.archived && !archive && !status;
+
+  useEffect(() => {
+    if (!settings || recoveredVersion.current === settings.version) return;
+    if (Object.values(pages).some(state => obsoleteColumn(state?.error?.failure))) {
+      // An unchanged version may still fail; leave the error available for manual retry.
+      recoveredVersion.current = settings.version;
+      onRefresh();
+    }
+  }, [pages, settings, onRefresh]);
+
+  function loadPage(scope: Scope, cursor?: string) {
+    if (obsoleteColumn(pages[scope]?.error?.failure)) onRefresh();
+    else void load(scope, cursor);
+  }
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -322,7 +339,6 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
       setNotice({ number: task.number, destination });
     } catch (failure) {
       if (current.current !== scope) return;
-      if ((failure as { details?: { field?: string } } | null)?.details?.field === 'column_id') onReloadColumns();
       setActionError({
         failure,
         requestLanguage,
@@ -334,7 +350,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
     }
     if (modalGeneration.current === modalAtStart
       && (document.activeElement === origin || document.activeElement === document.body)) heading.current?.focus();
-    setReload(value => value + 1);
+    onRefresh();
   }
 
   function clearDrag() {
@@ -506,7 +522,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
       </div>}
        {!settings ? <PageControls state={settingsFailure == null ? undefined : {
          loading: false, error: { failure: settingsFailure, requestLanguage: language() },
-       }} onLoad={onReloadColumns} /> : archive ? (
+       }} onLoad={onRefresh} /> : archive ? (
         <section className="board-archive" aria-label={t('Task archive', 'Архив задач')}>
           <div className="board-archive-heading">
             <h2>{t('Task archive', 'Архив задач')}</h2>
@@ -535,7 +551,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
               })}
             </ul>
           )}
-          <PageControls state={pages.archive} onLoad={cursor => void load('archive', cursor)} />
+          <PageControls state={pages.archive} onLoad={cursor => loadPage('archive', cursor)} />
           {emptyState}
         </section>
       ) : empty && filtered ? emptyState : (
@@ -621,7 +637,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
                 {!items.length && state?.page && <div className="board-column-empty">
                   {t('No tasks', 'Нет задач')}
                 </div>}
-                <PageControls state={state} onLoad={cursor => void load(column.id, cursor)} />
+                <PageControls state={state} onLoad={cursor => loadPage(column.id, cursor)} />
               </section>
             );
           })}
@@ -640,7 +656,7 @@ function ProjectBoard({ project, alternateMark, agents, refresh, settings, setti
         </span>}
       </footer>
       {columnsEditor && <BoardColumns project={project} quick={columnsEditor === 'quick'}
-        onClose={() => setColumnsEditor(undefined)} onSaved={onColumnsSaved} onReloaded={onColumnsSaved} />}
+        onClose={() => setColumnsEditor(undefined)} onSaved={onRefresh} onReloaded={onRefresh} />}
     </section>
   );
 }
