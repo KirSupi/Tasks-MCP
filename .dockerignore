@@ -1,0 +1,15 @@
+.git
+.superpowers
+docs
+node_modules
+dist
+data
+playwright-report
+test-results
+coverage
+**/.env
+**/.env.*
+**/.npmrc
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal

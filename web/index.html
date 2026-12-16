@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="system" data-style="standard" data-density="comfortable" data-accent="vermilion">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f5f4f1" />
+    <meta name="description" content="A workspace for tasks, projects, and MCP agents." />
+    <link rel="icon" type="image/svg+xml" href="/brand.svg" />
+    <title>Tasks MCP — Workspace</title>
+    <script>
+      try {
+        if (localStorage.getItem('tasks-mcp.language') === 'ru') {
+          document.documentElement.lang = 'ru';
+          document.title = 'Tasks MCP — Рабочее пространство';
+          document.querySelector('meta[name="description"]').content = 'Рабочее пространство для задач, проектов и MCP-агентов.';
+        }
+      } catch {
+        // English remains available when storage is blocked.
+      }
+      // Restore appearance before CSS or the app can paint, including on the sign-in screen.
+      (() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem('tasks-mcp.appearance'));
+          const options = {
+            theme: ['light', 'dark', 'system'],
+            style: ['standard', 'minimal'],
+            density: ['comfortable', 'compact'],
+            accent: ['vermilion', 'blue', 'teal'],
+          };
+          const { dataset } = document.documentElement;
+          for (const [key, values] of Object.entries(options)) {
+            if (values.includes(saved?.[key])) dataset[key] = saved[key];
+          }
+        } catch {
+          // The document's defaults also cover corrupt or unavailable storage.
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>Enable JavaScript to open the Tasks MCP workspace.</noscript>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,17 @@
+services:
+  tracker:
+    build: .
+    init: true
+    environment:
+      TRACKER_PORT: "${TRACKER_PORT:-8765}"
+    ports:
+      - "127.0.0.1:${TRACKER_PORT:-8765}:8765"
+    volumes:
+      - tracker-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+
+volumes:
+  tracker-data:

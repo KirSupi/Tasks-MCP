@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, request, type IncomingHttpHeaders } from 'node:http';
+import test, { type TestContext } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+
+async function startTracker(t: TestContext) {
+  const { createApp } = await import('../src/http.js');
+  const { openStore } = await import('../src/db.js');
+  const store = openStore(':memory:');
+  const app = createApp(store);
+  const server = createServer(app);
+  const clients: Client[] = [];
+  t.after(async () => {
+    await Promise.allSettled(clients.map((client) => client.close()));
+    await app.close();
+    const closed = new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+    server.closeAllConnections();
+    try {
+      await closed;
+    } finally {
+      if (store.db.isOpen) store.close();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  async function operation(name: string, input: object = {}, headers: Record<string, string> = {}) {
+    const response = await fetch(`${base}/api/v1/operations/${name}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(input),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+
+  async function web(name: string, input: object = {}, headers?: Record<string, string>) {
+    const result = await operation(name, input, headers);
+    assert.equal(result.status, 200, `${name}: ${JSON.stringify(result.body)}`);
+    return result.body.data;
+  }
+
+  async function connect(headers: Record<string, string>) {
+    const client = new Client({ name: 'transport-tests', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+      requestInit: { headers },
+    });
+    clients.push(client);
+    await client.connect(transport);
+    const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({
+      name, arguments: args,
+    }) as Promise<CallToolResult>;
+    return {
+      client,
+      transport,
+      call,
+      async data(name: string, args: Record<string, unknown> = {}) {
+        const result = await call(name, args);
+        assert.ok(!result.isError, `${name}: ${JSON.stringify(result.structuredContent)}`);
+        return result.structuredContent?.data as any;
+      },
+    };
+  }
+
+  async function projectWithAgent() {
+    const project = await web('project_create', { name: 'Transport project', request_id: randomUUID() });
+    const agent = await web('agent_create', { name: 'Transport agent', request_id: randomUUID() });
+    await web('agent_access_set', { agent_id: agent.id, project_ids: [project.id] });
+    return { project, agent };
+  }
+
+  return { base, connect, operation, web, projectWithAgent, server, store };
+}
+
+async function rawStatus(url: string, method: string, headers: IncomingHttpHeaders) {
+  return new Promise<number | undefined>((resolve, reject) => {
+    const req = request(url, { method, headers, setHost: false }, (res) => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode));
+      res.once('error', reject);
+    });
+    req.once('error', reject);
+    req.end();
+  });
+}
+
+test('HTTP negotiates error language while MCP always uses English', async (t) => {
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const field = 'поле_$&';
+  for (const [language, message] of [
+    [undefined, 'Unknown field'],
+    ['en-US;q=0.9, ru;q=0.8', 'Unknown field'],
+    ['fr, ru-RU;q=0.8, en;q=0.5', 'Неизвестное поле'],
+    ['ru;q=0, *;q=1', 'Unknown field'],
+  ] as const) {
+    const headers = language ? { 'Accept-Language': language } : undefined;
+    const result = await tracker.operation('identity_get', { [field]: 1 }, headers);
+    assert.deepEqual(result, { status: 400, body: { error: {
+      code: 'validation', message, details: { field },
+    } } });
+  }
+  const russian = { 'Accept-Language': 'ru' };
+  const invalid = await tracker.operation('task_get', { project_id: false }, russian);
+  assert.equal(invalid.body.error.message, 'Недопустимое значение поля «project_id»');
+  const session = await fetch(`${tracker.base}/api/v1/session`, { method: 'POST', headers: russian });
+  assert.equal((await session.json()).error.message, 'Требуется ключ администратора');
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
+  const response = await mcp.call('identity_get', { [field]: 1 });
+  assert.equal((response.structuredContent?.error as { message: string }).message, 'Unknown field');
+});
+
+test('persisted inbox summaries follow the reader’s language and preserve user content', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const projectRef = { project_id: project.id };
+  const russian = { 'Accept-Language': 'ru' };
+  const task = await tracker.web('task_create', {
+    ...projectRef, request_id: randomUUID(), title: 'Не переводить 🧪', assignee_id: agent.id,
+  }, russian);
+  const taskRef = { ...projectRef, task_id: task.id };
+  await tracker.web('task_move', { ...taskRef, expected_version: task.version, status: 'in_progress' });
+  const userText = 'Комментарий с вложением';
+  const addComment = (body: string, file_ids: string[] = []) => tracker.web('comment_add', {
+    ...taskRef, request_id: randomUUID(), body, file_ids,
+  }, russian);
+  const upload = () => tracker.web('file_upload', {
+    ...projectRef, request_id: randomUUID(), name: 'файл.txt',
+    mime_type: 'text/plain', data_base64: 'YQ==',
+  });
+  const literal = await addComment(userText, [(await upload()).id]);
+  const attachment = await addComment('\u00a0', [(await upload()).id]);
+  const reminder = await tracker.web('reminder_set', {
+    ...taskRef, request_id: randomUUID(), recipient: { role: 'agent', id: agent.id },
+    due_at: '2000-01-01T00:00:00Z', text: 'Вам назначена задача',
+  });
+
+  type SummaryRow = { kind: string; source_id: string; summary: string };
+  const summaries = (items: SummaryRow[]) => ({
+    assignment: items.find((item) => item.kind === 'assigned')?.summary,
+    transition: items.find((item) => item.kind === 'status_changed')?.summary,
+    literal: items.find((item) => item.source_id === literal.id)?.summary,
+    attachment: items.find((item) => item.source_id === attachment.id)?.summary,
+    reminder: items.find((item) => item.source_id === reminder.id)?.summary,
+  });
+  const inbox = { ...projectRef, recipient: { role: 'agent', id: agent.id } };
+  const en = {
+    assignment: 'A task was assigned to you', transition: 'Task status: todo → in_progress',
+    literal: userText, attachment: 'Comment with an attachment', reminder: reminder.text,
+  };
+  const ru = {
+    ...en, assignment: 'Вам назначена задача', transition: 'Статус задачи: todo → in_progress',
+    attachment: 'Комментарий с вложением',
+  };
+  assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
+  assert.deepEqual(summaries((await tracker.web('inbox_list', inbox)).items), en);
+  assert.equal((await tracker.web('task_get', taskRef, russian)).task.title, task.title);
+  const stored = tracker.store.db.prepare('SELECT kind, source_id, summary FROM inbox_events').all() as SummaryRow[];
+  assert.deepEqual(summaries(stored), en);
+
+  // Simulate the rendered text in rows created by an older server.
+  const setSummary = tracker.store.db.prepare('UPDATE inbox_events SET summary = ? WHERE kind = ?');
+  setSummary.run(ru.assignment, 'assigned');
+  setSummary.run(ru.transition, 'status_changed');
+  setSummary.run(ru.attachment, 'admin_comment');
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, ...russian });
+  assert.deepEqual(summaries((await mcp.data('changes_for_me', projectRef)).items), en);
+  assert.deepEqual(summaries((await tracker.web('inbox_list', inbox, russian)).items), ru);
+});
+
+test('MCP delivers the bundled English skills with their frontmatter metadata', async (t) => {
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id, 'Accept-Language': 'ru' });
+  const catalog = await mcp.data('skills_list');
+  assert.deepEqual(catalog.items.map((item: { name: string }) => item.name), ['feedback', 'start-session', 'task-work']);
+  for (const { name, version, summary } of catalog.items) {
+    const skill = await mcp.data('skill_get', { name });
+    assert.equal(skill.name, name);
+    assert.equal(skill.version, version);
+    assert.ok(skill.markdown.includes(summary));
+    assert.match(summary, /^[A-Z]/);
+    assert.doesNotMatch(skill.markdown, /\p{Script=Cyrillic}/u);
+  }
+});
+
+test('host allowlist applies without Origin and cross-site metadata always denies mutation', async (t) => {
+  const { base, operation, projectWithAgent, web } = await startTracker(t);
+  const { agent } = await projectWithAgent();
+  const port = new URL(base).port;
+  for (const host of ['tracker', 'localhost', '127.0.0.1', '[::1]']) {
+    assert.equal(await rawStatus(`${base}/health/ready`, 'GET', { Host: `${host}:${port}` }), 200, host);
+  }
+  for (const host of ['rebinding.example', '127.1', 'localhost@tracker', 'tracker/path', 'localhost:99999']) {
+    const headers = { Host: host, 'X-Agent-Id': agent.id };
+    assert.equal(await rawStatus(`${base}/health/ready`, 'GET', headers), 403, host);
+    assert.equal(await rawStatus(`${base}/mcp`, 'GET', headers), 403, host);
+  }
+  const missingHost = await rawStatus(`${base}/health/ready`, 'GET', {});
+  assert.ok(missingHost === 400 || missingHost === 403);
+  const result = await operation('project_create', { request_id: randomUUID(), name: 'Denied' }, {
+    Origin: base, 'Sec-Fetch-Site': 'cross-site',
+  });
+  assert.equal(result.status, 403);
+  assert.ok(!(await web('projects_list')).items.some((project: { name: string }) => project.name === 'Denied'));
+});
+
+test('SQLite failures map to sanitized HTTP 503 and structured MCP tool errors', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-16T12:00:00Z') });
+  const log = t.mock.method(console, 'error', () => {});
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id });
+  tracker.store.db.exec('ALTER TABLE projects RENAME TO unavailable_projects');
+
+  const web = await tracker.operation('projects_list');
+  const tool = await mcp.call('projects_list');
+  assert.equal(web.status, 503);
+  assert.equal(web.body.error.code, 'storage_unavailable');
+  assert.equal(tool.isError, true);
+  assert.deepEqual(tool.structuredContent, web.body);
+  assert.doesNotMatch(JSON.stringify(web.body), /sqlite|projects|no such table/i);
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), Array(2).fill([
+    JSON.stringify({ timestamp: '2026-12-16T12:00:00.000Z', operation: 'projects_list', code: 'storage_unavailable' }),
+  ]));
+
+  tracker.store.close();
+  const authStatus = await fetch(`${tracker.base}/api/v1/auth-status`);
+  assert.equal(authStatus.status, 503);
+  assert.deepEqual(await authStatus.json(), web.body);
+  assert.deepEqual(await tracker.operation('file_upload'), web);
+  assert.deepEqual(await tracker.operation('identity_get'), web);
+  await assert.rejects(mcp.call('identity_get'), { code: 503 });
+  const readiness = await fetch(`${tracker.base}/health/ready`);
+  assert.equal(readiness.status, 503);
+  assert.deepEqual(await readiness.json(), { ready: false });
+  assert.deepEqual(log.mock.calls.slice(2).map(({ arguments: args }) => args),
+    ['auth_status', 'file_upload', 'identity_get', 'mcp', 'health_ready'].map((operation) => [
+      JSON.stringify({ timestamp: '2026-12-16T12:00:00.000Z', operation, code: 'storage_unavailable' }),
+    ]));
+});
+
+test('internal operation failures log only timestamp, operation and code on both transports', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-16T13:00:00Z') });
+  const log = t.mock.method(console, 'error', () => {});
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const headers = { Authorization: 'Bearer private-credential', 'X-Agent-Id': agent.id };
+  const mcp = await tracker.connect(headers);
+  const transaction = t.mock.method(tracker.store, 'transaction');
+  const fail = () => { throw new Error('private exception from storage internals'); };
+  const input = { project_id: project.id, request_id: randomUUID(), body: 'private comment' };
+
+  transaction.mock.mockImplementationOnce(fail);
+  const web = await tracker.operation('comment_add', input, headers);
+  transaction.mock.mockImplementationOnce(fail);
+  const tool = await mcp.call('comment_add', input);
+
+  assert.equal(web.status, 500);
+  assert.equal(web.body.error.code, 'internal');
+  assert.equal(tool.isError, true);
+  assert.deepEqual(tool.structuredContent, web.body);
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), Array(2).fill([
+    JSON.stringify({ timestamp: '2026-12-16T13:00:00.000Z', operation: 'comment_add', code: 'internal' }),
+  ]));
+});
+
+test('unrecognized operation names never reach the logs', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-16T14:00:00Z') });
+  const log = t.mock.method(console, 'error', () => {});
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const name = 'private_operation\nforged-log-line';
+
+  const web = await tracker.operation(encodeURIComponent(name));
+  const tool = await mcp.call(name);
+  assert.equal(web.status, 404);
+  assert.equal(web.body.error.code, 'not_found');
+  assert.equal(tool.isError, true);
+  assert.deepEqual(tool.structuredContent, web.body);
+  assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [
+    [JSON.stringify({ timestamp: '2026-12-16T14:00:00.000Z', operation: 'http_operation', code: 'not_found' })],
+    [JSON.stringify({ timestamp: '2026-12-16T14:00:00.000Z', operation: 'mcp_tool', code: 'not_found' })],
+  ]);
+});
+
+test('idle MCP transports close on schedule while active sessions can continue', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date('2026-12-16T00:00:00Z') });
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const agentHeaders = { 'X-Agent-Id': agent.id };
+  const idle = await fetch(`${tracker.base}/mcp`, {
+    method: 'POST',
+    headers: { ...agentHeaders, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'idle', version: '1' } },
+    }),
+  });
+  assert.equal(idle.status, 200);
+  const sessionId = idle.headers.get('Mcp-Session-Id');
+  assert(sessionId);
+  await idle.json();
+  const streamHeaders = { ...agentHeaders, 'Mcp-Session-Id': sessionId, Accept: 'text/event-stream' };
+  const accepted = once(tracker.server, 'request');
+  const streamResponse = fetch(`${tracker.base}/mcp`, {
+    headers: streamHeaders, signal: AbortSignal.timeout(3000),
+  });
+  const drained = streamResponse.then(async (stream) => {
+    assert.equal(stream.status, 200);
+    await stream.text();
+  });
+  // Defer the stream assertion until the sweep. An empty SSE response need not flush headers earlier.
+  void drained.catch(() => {});
+  await accepted;
+
+  const active = await tracker.connect(agentHeaders);
+  t.mock.timers.tick(29 * 60 * 1000);
+  assert.equal((await active.data('identity_get')).id, agent.id);
+  t.mock.timers.tick(2 * 60 * 1000);
+  const expired = await fetch(`${tracker.base}/mcp`, { headers: streamHeaders });
+  assert.equal(expired.status, 404);
+  await expired.body?.cancel();
+  await drained;
+  assert.equal((await active.data('identity_get')).id, agent.id);
+});
+
+test('maintenance deletes expired browser sessions without deleting live sessions', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date('2026-12-16T00:00:00Z') });
+  const tracker = await startTracker(t);
+  const { id } = await tracker.web('identity_get');
+  const { secret } = await tracker.web('key_create', { owner: { id, role: 'admin' }, name: 'Admin' });
+  await tracker.web('auth_set', { enabled: true, admin_key: secret });
+  async function logIn() {
+    const result = await fetch(`${tracker.base}/api/v1/session`, {
+      method: 'POST', headers: { Authorization: `Bearer ${secret}` },
+    });
+    assert.equal(result.status, 200);
+    await result.json();
+    return result.headers.get('Set-Cookie')!.split(';')[0];
+  }
+  const expired = await logIn();
+  t.mock.timers.tick((8 * 60 - 1) * 60 * 1000);
+  const live = await logIn();
+  t.mock.timers.tick(2 * 60 * 1000);
+
+  const row = tracker.store.db.prepare('SELECT COUNT(*) AS count FROM browser_sessions').get();
+  assert.equal(row?.count, 1);
+  assert.equal((await tracker.operation('identity_get', {}, { Cookie: expired })).status, 401);
+  assert.equal((await tracker.operation('identity_get', {}, { Cookie: live })).status, 200);
+});
+
+test('web readiness, bounded JSON, and same-origin mutations', async (t) => {
+  const { base, operation, web } = await startTracker(t);
+  const ready = await fetch(`${base}/health/ready`);
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { ready: true });
+  assert.deepEqual(await (await fetch(`${base}/api/v1/auth-status`)).json(), { auth_enabled: false });
+
+  const projectInput = { request_id: randomUUID(), name: 'Same origin' };
+  const denied = await operation('project_create', projectInput, { Origin: 'https://other.example' });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.error.code, 'forbidden');
+  assert.deepEqual((await web('projects_list')).items, []);
+  const project = await web('project_create', projectInput, { Origin: base });
+
+  const malformed = await fetch(`${base}/api/v1/operations/identity_get`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{',
+  });
+  assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).error.code, 'validation');
+
+  const maxFileBytes = 256 * 1024;
+  await web('settings_update', { patch: { max_file_bytes: maxFileBytes } });
+  const upload = {
+    project_id: project.id, request_id: randomUUID(), name: 'binary', mime_type: 'application/octet-stream',
+    data_base64: randomBytes(maxFileBytes).toString('base64'),
+  };
+  assert.equal((await web('file_upload', upload)).size_bytes, maxFileBytes);
+  for (const size of [maxFileBytes + 1, maxFileBytes * 4]) {
+    const oversized = await operation('file_upload', {
+      ...upload, request_id: randomUUID(), data_base64: Buffer.alloc(size).toString('base64'),
+    });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.body.error.code, 'file_too_large');
+  }
+});
+
+test('real MCP client sees only agent tools and gets structured shared validation', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  await assert.rejects(tracker.connect({}), { code: 401 });
+  await assert.rejects(tracker.connect({
+    'X-Agent-Id': agent.id, Origin: 'https://other.example',
+  }), { code: 403 });
+  const agentClient = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const unsupported = await fetch(`${tracker.base}/mcp`, {
+    method: 'PUT', headers: { 'X-Agent-Id': agent.id },
+  });
+  assert.equal(unsupported.status, 405);
+  assert.match(unsupported.headers.get('Allow') ?? '', /POST/);
+  await unsupported.body?.cancel();
+  assert.equal((await agentClient.data('identity_get')).id, agent.id);
+  const { tools } = await agentClient.client.listTools();
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const name of ['identity_get', 'projects_list', 'project_create', 'project_rename',
+    'task_claim', 'file_upload', 'skills_list', 'skill_get']) assert.ok(names.has(name), name);
+  for (const name of ['project_archive', 'task_archive', 'agent_access_set', 'agents_list',
+    'keys_list', 'key_create', 'settings_update', 'auth_set']) assert.ok(!names.has(name), name);
+
+  const inbox = tools.find((tool) => tool.name === 'inbox_list');
+  assert(inbox);
+  assert(inbox.inputSchema.required?.includes('project_id'));
+  assert.equal((inbox.inputSchema.properties?.recipient as { type: string }).type, 'object');
+  const input = { project_id: project.id, recipient: agent.id };
+  const invalidWeb = await tracker.operation('inbox_list', input);
+  assert.equal(invalidWeb.status, 400);
+  assert.equal(invalidWeb.body.error.code, 'validation');
+  const invalidTool = await agentClient.call('inbox_list', input);
+  assert.equal(invalidTool.isError, true);
+  assert.deepEqual(invalidTool.structuredContent, invalidWeb.body);
+  const recipient = { role: 'agent', id: agent.id };
+  assert.deepEqual(await agentClient.data('inbox_list', { ...input, recipient }),
+    await tracker.web('inbox_list', { ...input, recipient }));
+  assert.equal((await agentClient.call('project_archive', { project_id: project.id, archived: true })).isError, true);
+  assert.equal((await tracker.web('projects_list')).items[0].archived, false);
+  const tasks = tools.find((tool) => tool.name === 'tasks_list');
+  assert(tasks);
+  assert.ok(!Object.hasOwn(tasks.inputSchema.properties ?? {}, 'archived'));
+  const archived = await agentClient.call('tasks_list', { project_id: project.id, archived: true });
+  assert.equal(archived.isError, true);
+  assert.equal((archived.structuredContent?.error as { code: string }).code, 'validation');
+});
+
+test('an MCP session ID cannot be used by another authenticated agent', async (t) => {
+  const tracker = await startTracker(t);
+  const { agent } = await tracker.projectWithAgent();
+  const other = await tracker.web('agent_create', { request_id: randomUUID(), name: 'Other agent' });
+  const connection = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const sessionId = connection.transport.sessionId;
+  assert(sessionId);
+  const response = await fetch(`${tracker.base}/mcp`, {
+    method: 'DELETE',
+    headers: { 'X-Agent-Id': other.id, 'Mcp-Session-Id': sessionId },
+  });
+  assert.equal(response.status, 404);
+  await response.body?.cancel();
+  assert.equal((await connection.data('identity_get')).id, agent.id);
+});
+
+test('MCP uploads can exceed the default JSON cap but still enforce decoded bytes', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const mcp = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const maxFileBytes = 256 * 1024;
+  await tracker.web('settings_update', { patch: { max_file_bytes: maxFileBytes } });
+  const upload = {
+    project_id: project.id, request_id: randomUUID(), name: 'binary', mime_type: 'application/octet-stream',
+    data_base64: randomBytes(maxFileBytes).toString('base64'),
+  };
+  assert.equal((await mcp.data('file_upload', upload)).size_bytes, maxFileBytes);
+  const invalid = await mcp.call('file_upload', {
+    ...upload, request_id: randomUUID(), data_base64: Buffer.alloc(maxFileBytes + 1).toString('base64'),
+  });
+  assert.equal(invalid.isError, true);
+  assert.equal((invalid.structuredContent?.error as { code: string }).code, 'file_too_large');
+});
+
+test('independent MCP sessions preserve the shared task, idempotency, and inbox contract', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const project_id = project.id;
+  const task = await tracker.web('task_create', {
+    project_id, request_id: randomUUID(), title: 'Transport task', assignee_id: agent.id,
+  });
+  const taskRef = { project_id, task_id: task.id };
+  const connection = await tracker.connect({ 'X-Agent-Id': agent.id });
+  const moved = await connection.data('task_move', {
+    ...taskRef, expected_version: 1, status: 'in_progress',
+  });
+  assert.equal(moved.status, 'in_progress');
+  assert.equal(moved.version, 2);
+  assert.equal((await tracker.web('history_list', taskRef)).items.length, 2);
+
+  const commentInput = { ...taskRef, request_id: randomUUID(), body: 'Проверь пустой файл', file_ids: [] };
+  const comment = await tracker.web('comment_add', commentInput);
+  assert.deepEqual(await tracker.web('comment_add', commentInput), comment);
+  const firstSession = connection.transport.sessionId;
+  assert.ok(firstSession);
+  await connection.transport.terminateSession();
+  const oldSession = await fetch(`${tracker.base}/mcp`, {
+    headers: {
+      'X-Agent-Id': agent.id, 'Mcp-Session-Id': firstSession, Accept: 'text/event-stream',
+    },
+  });
+  assert.equal(oldSession.status, 404);
+  await oldSession.body?.cancel();
+
+  const next = await tracker.connect({ 'X-Agent-Id': agent.id });
+  assert.notEqual(next.transport.sessionId, firstSession);
+  const list = () => next.data('inbox_list', { project_id });
+  const events = (await list()).items.filter((item: { kind: string }) => item.kind === 'admin_comment');
+  assert.equal(events.length, 1);
+  const [event] = events;
+  assert.equal(event.source_id, comment.id);
+  assert.equal(event.ack_at, null);
+  assert.deepEqual((await list()).items.find((item: { id: string }) => item.id === event.id), event);
+  await next.data('inbox_ack', { project_id, event_ids: [event.id] });
+  assert.ok(!(await list()).items.some((item: { id: string }) => item.id === event.id));
+  assert.deepEqual((await next.data('comments_list', taskRef)).items, [comment]);
+
+  const stale = await tracker.operation('task_update', {
+    ...taskRef, expected_version: 1, patch: { title: 'Stale overwrite' },
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error.code, 'conflict');
+  assert.equal(stale.body.error.details.current_version, 2);
+  const current = (await next.data('task_get', taskRef)).task;
+  assert.equal(current.title, task.title);
+  assert.equal(current.status, 'in_progress');
+  assert.equal(current.version, 2);
+});
+
+test('revoking a key and then project access applies to already connected MCP clients', async (t) => {
+  const tracker = await startTracker(t);
+  const { project, agent } = await tracker.projectWithAgent();
+  const admin = await tracker.web('identity_get');
+  const adminKey = await tracker.web('key_create', {
+    owner: { role: 'admin', id: admin.id }, name: 'Admin',
+  });
+  const owner = { role: 'agent', id: agent.id };
+  const firstKey = await tracker.web('key_create', { owner, name: 'First' });
+  const secondKey = await tracker.web('key_create', { owner, name: 'Second' });
+  const keys = (await tracker.web('keys_list')).items;
+  assert.equal(keys.length, 3);
+  for (const key of keys) {
+    assert.deepEqual(Object.keys(key).sort(), ['created_at', 'id', 'name', 'owner', 'revoked_at']);
+  }
+
+  const task = await tracker.web('task_create', {
+    project_id: project.id, request_id: randomUUID(), title: 'Shared file',
+  });
+  const data_base64 = Buffer.from('binary\u0000data').toString('base64');
+  const file = await tracker.web('file_upload', {
+    project_id: project.id, request_id: randomUUID(), name: 'example', mime_type: 'application/octet-stream',
+    data_base64,
+  });
+  const read = { project_id: project.id, file_id: file.id };
+  await tracker.web('file_attach', { ...read, task_id: task.id });
+  await tracker.web('auth_set', { enabled: true, admin_key: adminKey.secret });
+
+  assert.equal((await tracker.operation('identity_get')).status, 401);
+  const login = await fetch(`${tracker.base}/api/v1/session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${adminKey.secret}`, Origin: tracker.base },
+  });
+  assert.equal(login.status, 200);
+  const setCookie = login.headers.get('Set-Cookie');
+  assert.match(setCookie ?? '', /^tracker_session=[^;]+;.*HttpOnly/i);
+  assert.match(setCookie ?? '', /Max-Age=28800/i);
+  const browser = { Cookie: setCookie!.split(';')[0], Origin: tracker.base };
+  const first = await tracker.connect({ Authorization: `Bearer ${firstKey.secret}` });
+  const second = await tracker.connect({
+    Authorization: `Bearer ${secondKey.secret}`, 'X-Agent-Id': randomUUID(),
+  });
+  assert.equal((await second.data('identity_get')).id, agent.id);
+  const contents = await first.data('file_read', read);
+  assert.equal(contents.data_base64, data_base64);
+  assert.deepEqual(await second.data('file_read', read), contents);
+  await tracker.web('key_revoke', { key_id: firstKey.id }, browser);
+  await assert.rejects(first.call('file_read', read), { code: 401 });
+  assert.deepEqual(await second.data('file_read', read), contents);
+  await tracker.web('agent_access_set', { agent_id: agent.id, project_ids: [] }, browser);
+  const inaccessible = await second.call('file_read', read);
+  assert.equal(inaccessible.isError, true);
+  const missing = await second.call('file_read', { project_id: randomUUID(), file_id: randomUUID() });
+  assert.deepEqual(inaccessible.structuredContent, missing.structuredContent);
+  assert.equal((inaccessible.structuredContent?.error as { code: string }).code, 'not_found');
+
+  const logout = await fetch(`${tracker.base}/api/v1/session`, { method: 'DELETE', headers: browser });
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get('Set-Cookie') ?? '', /^tracker_session=;/i);
+  assert.equal((await tracker.operation('identity_get', {}, browser)).status, 401);
+});
